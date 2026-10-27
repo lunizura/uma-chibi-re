@@ -176,8 +176,8 @@ class MetaDatabase:
                         manifest=m_raw.decode("utf-8", "ignore") if m_raw else "",
                         name=n_raw.decode("utf-8", "ignore") if n_raw else "",
                         hash=h_raw.decode("utf-8", "ignore") if h_raw else "",
-                        size=int(l_val),
-                        key=int(e_val),
+                        size=int(l_val) & 0xFFFFFFFFFFFFFFFF if l_val is not None else 0,
+                        key=int(e_val) & 0xFFFFFFFFFFFFFFFF if e_val is not None else 0,
                     )
                 )
         finally:
@@ -185,9 +185,13 @@ class MetaDatabase:
 
         return records
 
-    def find_assets(self, pattern: str, limit: int = 100) -> List[AssetRecord]:
-        """Finds assets matching a SQL LIKE pattern."""
-        sql = f"SELECT m, n, h, l, e FROM a WHERE n LIKE '{pattern}' LIMIT {limit};"
+    def find_assets(self, pattern: str, limit: Optional[int] = 100) -> List[AssetRecord]:
+        """Finds assets matching a SQL LIKE pattern with single-quote escaping."""
+        safe_pattern = pattern.replace("'", "''")
+        if limit is not None and limit > 0:
+            sql = f"SELECT m, n, h, l, e FROM a WHERE n LIKE '{safe_pattern}' LIMIT {limit};"
+        else:
+            sql = f"SELECT m, n, h, l, e FROM a WHERE n LIKE '{safe_pattern}';"
         return self.query(sql)
 
     def get_chibi_characters(self) -> List[Dict[str, str]]:

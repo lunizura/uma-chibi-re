@@ -55,5 +55,19 @@ class TestMetaReader(unittest.TestCase):
         self.assertFalse(db._is_open)
 
 
+    def test_quote_escaping_in_pattern(self):
+        with MetaDatabase() as db:
+            # Query containing a single quote should be escaped without SQLite syntax error
+            records = db.find_assets("%don't_exist'%", limit=5)
+            self.assertEqual(len(records), 0)
+
+    def test_key_and_size_unsigned(self):
+        with MetaDatabase() as db:
+            records = db.find_assets("%mini/head/%hair%", limit=20)
+            for r in records:
+                self.assertGreaterEqual(r.key, 0)
+                self.assertGreaterEqual(r.size, 0)
+
+
 if __name__ == "__main__":
     unittest.main()
