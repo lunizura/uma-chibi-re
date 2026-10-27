@@ -8,6 +8,7 @@ extracting file hashes, sizes, and XOR decryption keys for asset bundles.
 from __future__ import annotations
 
 import ctypes
+import sys
 from ctypes import c_char_p, c_int, c_int64, c_void_p, byref, POINTER
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,8 +30,14 @@ class AssetRecord:
         return f"{self.hash[:2]}/{self.hash}"
 
     def get_bundle_file(self, data_root: Path) -> Path:
-        """Resolves absolute path to bundle file under Persistent/dat/."""
-        return data_root / "dat" / self.hash[:2] / self.hash
+        """Resolves absolute path to bundle file under Persistent/dat/ or dat/."""
+        root = Path(data_root)
+        if root.name.lower() == "dat":
+            return root / self.hash[:2] / self.hash
+        candidate = root / "dat" / self.hash[:2] / self.hash
+        if not candidate.exists() and (root / self.hash[:2] / self.hash).exists():
+            return root / self.hash[:2] / self.hash
+        return candidate
 
 
 class MetaDatabase:
@@ -54,24 +61,45 @@ class MetaDatabase:
         dll_path: Optional[Path | str] = None,
     ):
         pkg_dir = Path(__file__).resolve().parent
-        self.dll_path = Path(dll_path) if dll_path else pkg_dir / "sqlite3mc_x64.dll"
+        if dll_path:
+            self.dll_path = Path(dll_path)
+        else:
+            candidates = [
+                pkg_dir / "sqlite3mc_x64.dll",
+                pkg_dir.parent / "sqlite3mc_x64.dll",
+            ]
+            if hasattr(sys, "_MEIPASS"):
+                candidates.insert(0, Path(sys._MEIPASS) / "uma_core" / "sqlite3mc_x64.dll")
+                candidates.insert(0, Path(sys._MEIPASS) / "sqlite3mc_x64.dll")
+            if getattr(sys, "executable", None):
+                exe_dir = Path(sys.executable).resolve().parent
+                candidates.append(exe_dir / "uma_core" / "sqlite3mc_x64.dll")
+                candidates.append(exe_dir / "sqlite3mc_x64.dll")
+
+            self.dll_path = candidates[0]
+            for p in candidates:
+                if p.exists():
+                    self.dll_path = p
+                    break
+
         if not self.dll_path.exists():
             raise FileNotFoundError(f"sqlite3mc library not found at: {self.dll_path}")
 
         if meta_path:
             self.meta_path = Path(meta_path)
         else:
-            # Auto-detect default steam directory
-            steam_default = Path(
-                r"D:\SteamLibrary\steamapps\common\UmamusumePrettyDerby\UmamusumePrettyDerby_Data\Persistent\meta"
-            )
-            local_default = Path.home() / "AppData/LocalLow/Cygames/umamusume/meta"
-            if steam_default.exists():
-                self.meta_path = steam_default
-            elif local_default.exists():
-                self.meta_path = local_default
-            else:
-                self.meta_path = steam_default
+            # Auto-detect default steam / game directories
+            candidate_paths = [
+                Path(r"D:\SteamLibrary\steamapps\common\UmamusumePrettyDerby\UmamusumePrettyDerby_Data\Persistent\meta"),
+                Path(r"C:\Program Files (x86)\Steam\steamapps\common\UmamusumePrettyDerby\UmamusumePrettyDerby_Data\Persistent\meta"),
+                Path(r"C:\SteamLibrary\steamapps\common\UmamusumePrettyDerby\UmamusumePrettyDerby_Data\Persistent\meta"),
+                Path.home() / "AppData/LocalLow/Cygames/umamusume/meta",
+            ]
+            self.meta_path = candidate_paths[0]
+            for p in candidate_paths:
+                if p.exists():
+                    self.meta_path = p
+                    break
 
         self._db = c_void_p()
         self._mc = self._init_bindings()
@@ -224,19 +252,24 @@ class MetaDatabase:
     def get_character_asset_bundle_set(self, chara_id: str) -> Dict[str, List[AssetRecord]]:
         """
         Retrieves all relevant asset bundles for a given character ID (e.g. '1001_00' or '1001').
-        Categorizes them into: hair_mesh, hair_textures, face_mesh, face_textures, body_mesh, tail_mesh.
+        Categorizes them into: hair, hair_mat, hair_textures, face, face_textures, body, tail, tail_textures.
         """
-        clean_id = chara_id.replace("mchr", "")
-        base_id = clean_id.split("_")[0]  # e.g. 1001
+        clean_id = chara_id.strip().lower().replace("mchr", "").replace("-", "_")
+        tag_id = clean_id if "_" in clean_id else f"{clean_id}_00"
+        base_id = tag_id.split("_")[0]
+
+        tail_textures = self.find_assets(f"%mini/tail/mtail0001_00%{base_id}_diff%")
+        if not tail_textures:
+            tail_textures = self.find_assets("%mini/tail/mtail0001_00%1001_diff%")
 
         assets = {
-            "hair": self.find_assets(f"%mini/head/mchr{clean_id}%pfb%hair%"),
-            "hair_mat": self.find_assets(f"%mini/head/mchr{clean_id}%materials%hair%"),
-            "hair_textures": self.find_assets(f"%mini/head/mchr{clean_id}%textures%"),
-            "face": self.find_assets(f"%mini/head/mchr0001_00/pfb%face0%"),
-            "face_textures": self.find_assets(f"%mini/head/mchr0001_00/textures%"),
-            "body": self.find_assets(f"%mini/body/mbdy0002_00/pfb%"),
-            "tail": self.find_assets(f"%mini/tail/mtail0001_00/pfb_mtail%"),
-            "tail_textures": self.find_assets(f"%mini/tail/mtail0001_00/textures%"),
+            "hair": self.find_assets(f"%mini/head/mchr{tag_id}%pfb%hair%"),
+            "hair_mat": self.find_assets(f"%mini/head/mchr{tag_id}%materials%hair%"),
+            "hair_textures": self.find_assets(f"%mini/head/mchr{tag_id}%textures%"),
+            "face": self.find_assets("%mini/head/mchr0001_00/pfb%face0%"),
+            "face_textures": self.find_assets("%mini/head/mchr0001_00/textures%"),
+            "body": self.find_assets("%mini/body/mbdy0002_00/pfb%"),
+            "tail": self.find_assets("%mini/tail/mtail0001_00/pfb_mtail%"),
+            "tail_textures": tail_textures,
         }
         return assets
