@@ -35,8 +35,12 @@ class GLTFBuilder:
         """Appends bytes to the binary chunk and creates a bufferView entry."""
         self._pad_buffer(4)
         offset = len(self.bin_buffer)
-        length = len(data)
+        raw_len = len(data)
+        # glTF 2.0 specification requires bufferView.byteLength >= 1
+        length = max(raw_len, 4) if raw_len == 0 else raw_len
         self.bin_buffer.extend(data)
+        if raw_len == 0:
+            self.bin_buffer.extend(b"\x00" * 4)
 
         view = {
             "buffer": 0,
@@ -95,10 +99,10 @@ class GLTFBuilder:
     def add_mesh(
         self,
         positions: list[tuple[float, float, float]],
-        indices: list[int],
+        indices: Optional[list[int]] = None,
         normals: Optional[list[tuple[float, float, float]]] = None,
         uvs: Optional[list[tuple[float, float]]] = None,
-        colors: Optional[list[tuple[float, float, float, float]]] = None,
+        colors: Optional[list[tuple[float, ...]]] = None,
         material_index: Optional[int] = None,
         name: str = "ChibiMesh",
         offset: Optional[tuple[float, float, float]] = None,
@@ -114,13 +118,17 @@ class GLTFBuilder:
 
         # 1. POSITIONS (Vec3, Float32)
         pos_bytes = bytearray()
-        min_pos = [float("inf")] * 3
-        max_pos = [float("-inf")] * 3
-        for p in positions:
-            pos_bytes.extend(struct.pack("<fff", p[0], p[1], p[2]))
-            for i in range(3):
-                min_pos[i] = min(min_pos[i], p[i])
-                max_pos[i] = max(max_pos[i], p[i])
+        if positions:
+            min_pos = [float("inf")] * 3
+            max_pos = [float("-inf")] * 3
+            for p in positions:
+                pos_bytes.extend(struct.pack("<fff", p[0], p[1], p[2]))
+                for i in range(3):
+                    min_pos[i] = min(min_pos[i], p[i])
+                    max_pos[i] = max(max_pos[i], p[i])
+        else:
+            min_pos = [0.0, 0.0, 0.0]
+            max_pos = [0.0, 0.0, 0.0]
 
         pos_view = self._add_buffer_view(bytes(pos_bytes), target=34962)  # ARRAY_BUFFER
         pos_acc = len(self.accessors)
@@ -167,11 +175,15 @@ class GLTFBuilder:
             })
             attributes["TEXCOORD_0"] = uv_acc
 
-        # 4. COLOR_0 (Vec4, Float32)
+        # 4. COLOR_0 (Vec3 or Vec4, Float32)
         if colors and len(colors) == len(positions):
             color_bytes = bytearray()
+            is_vec4 = len(colors[0]) >= 4 if colors else True
             for c in colors:
-                color_bytes.extend(struct.pack("<ffff", c[0], c[1], c[2], c[3]))
+                if is_vec4:
+                    color_bytes.extend(struct.pack("<ffff", c[0], c[1], c[2], c[3]))
+                else:
+                    color_bytes.extend(struct.pack("<fff", c[0], c[1], c[2]))
             color_view = self._add_buffer_view(bytes(color_bytes), target=34962)
             color_acc = len(self.accessors)
             self.accessors.append({
@@ -179,39 +191,41 @@ class GLTFBuilder:
                 "byteOffset": 0,
                 "componentType": 5126,
                 "count": len(colors),
-                "type": "VEC4",
+                "type": "VEC4" if is_vec4 else "VEC3",
             })
             attributes["COLOR_0"] = color_acc
 
-        # 5. INDICES (Triangles)
-        max_idx = max(indices) if indices else 0
-        use_uint32 = max_idx > 65535
-        idx_bytes = bytearray()
-        if use_uint32:
-            for idx in indices:
-                idx_bytes.extend(struct.pack("<I", idx))
-            component_type = 5125  # UNSIGNED_INT
-        else:
-            for idx in indices:
-                idx_bytes.extend(struct.pack("<H", idx))
-            component_type = 5123  # UNSIGNED_SHORT
-
-        idx_view = self._add_buffer_view(bytes(idx_bytes), target=34963)  # ELEMENT_ARRAY_BUFFER
-        idx_acc = len(self.accessors)
-        self.accessors.append({
-            "bufferView": idx_view,
-            "byteOffset": 0,
-            "componentType": component_type,
-            "count": len(indices),
-            "type": "SCALAR",
-        })
-
         primitive = {
             "attributes": attributes,
-            "indices": idx_acc,
             "mode": 4,  # TRIANGLES
         }
-        if material_index is not None and material_index < len(self.materials):
+
+        # 5. INDICES (Triangles)
+        if indices is not None:
+            max_idx = max(indices) if indices else 0
+            use_uint32 = max_idx > 65535
+            idx_bytes = bytearray()
+            if use_uint32:
+                for idx in indices:
+                    idx_bytes.extend(struct.pack("<I", idx))
+                component_type = 5125  # UNSIGNED_INT
+            else:
+                for idx in indices:
+                    idx_bytes.extend(struct.pack("<H", idx))
+                component_type = 5123  # UNSIGNED_SHORT
+
+            idx_view = self._add_buffer_view(bytes(idx_bytes), target=34963)  # ELEMENT_ARRAY_BUFFER
+            idx_acc = len(self.accessors)
+            self.accessors.append({
+                "bufferView": idx_view,
+                "byteOffset": 0,
+                "componentType": component_type,
+                "count": len(indices),
+                "type": "SCALAR",
+            })
+            primitive["indices"] = idx_acc
+
+        if material_index is not None and 0 <= material_index < len(self.materials):
             primitive["material"] = material_index
 
         mesh_idx = len(self.meshes)
@@ -232,6 +246,13 @@ class GLTFBuilder:
         out = Path(output_path)
         out.parent.mkdir(parents=True, exist_ok=True)
 
+        # 1. Pad BIN chunk to 4-byte boundary with null bytes (0x00) first
+        # glTF 2.0 requires buffer.byteLength >= 1
+        if len(self.bin_buffer) == 0:
+            self.bin_buffer.extend(b"\x00" * 4)
+        self._pad_buffer(4)
+        bin_length = len(self.bin_buffer)
+
         gltf_dict = {
             "asset": {
                 "version": "2.0",
@@ -248,7 +269,7 @@ class GLTFBuilder:
             "meshes": self.meshes,
             "accessors": self.accessors,
             "bufferViews": self.buffer_views,
-            "buffers": [{"byteLength": len(self.bin_buffer)}],
+            "buffers": [{"byteLength": bin_length}],
         }
 
         if self.materials:
@@ -260,17 +281,13 @@ class GLTFBuilder:
         if self.samplers:
             gltf_dict["samplers"] = self.samplers
 
-        # 1. Encode JSON chunk
+        # 2. Encode JSON chunk
         json_bytes = json.dumps(gltf_dict, separators=(",", ":")).encode("utf-8")
         # Pad JSON to 4-byte boundary with spaces (0x20)
         json_remainder = len(json_bytes) % 4
         if json_remainder > 0:
             json_bytes += b" " * (4 - json_remainder)
         json_length = len(json_bytes)
-
-        # 2. Pad BIN chunk to 4-byte boundary with null bytes (0x00)
-        self._pad_buffer(4)
-        bin_length = len(self.bin_buffer)
 
         # 3. Compute Total .glb file size (12 header + 8 json header + json_len + 8 bin header + bin_len)
         total_size = 12 + 8 + json_length + 8 + bin_length
