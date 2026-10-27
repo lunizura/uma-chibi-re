@@ -26,6 +26,12 @@ class TestPipeline(unittest.TestCase):
         except Exception as e:
             raise unittest.SkipTest(f"Skipping pipeline integration tests (requires local game installation): {e}")
 
+    @classmethod
+    def tearDownClass(cls):
+        import shutil
+        if hasattr(cls, "output_dir") and cls.output_dir.exists():
+            shutil.rmtree(cls.output_dir, ignore_errors=True)
+
     def test_modular_components_exported(self):
         for comp in ["hair", "body", "face", "tail", "assembled"]:
             self.assertIn(comp, self.results, f"Component {comp} was not generated.")
@@ -40,6 +46,23 @@ class TestPipeline(unittest.TestCase):
             self.assertEqual(magic, b"glTF", f"{file_path.name} magic header is invalid.")
             self.assertEqual(ver, 2, f"{file_path.name} glTF version is not 2.")
             self.assertEqual(length, len(data), f"{file_path.name} length field does not match file size.")
+
+    def test_invalid_character_id(self):
+        with self.assertRaises(ValueError):
+            self.pipeline.extract_character(
+                chara_id="9999_99",
+                output_dir=self.output_dir,
+            )
+
+    def test_invalid_character_id_wildcards(self):
+        # SQL wildcard and special character injection attempts should be strictly rejected
+        for bad_id in ["%", "*", "'", "\"", ";", ""]:
+            with self.subTest(bad_id=bad_id):
+                with self.assertRaises(ValueError):
+                    self.pipeline.extract_character(
+                        chara_id=bad_id,
+                        output_dir=self.output_dir,
+                    )
 
 
 if __name__ == "__main__":

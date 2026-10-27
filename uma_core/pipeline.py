@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
-from typing import Optional, Dict, List, Tuple
+from typing import Optional, Dict, List, Tuple, Callable
 from PIL import Image
 import UnityPy
 
@@ -38,14 +38,17 @@ class ChibiPipeline:
         meta_path: Optional[Path | str] = None,
         data_root: Optional[Path | str] = None,
     ):
+        self.meta_db = MetaDatabase(meta_path=meta_path)
         if data_root:
             self.data_root = Path(data_root)
         else:
-            self.data_root = Path(
-                r"D:\SteamLibrary\steamapps\common\UmamusumePrettyDerby\UmamusumePrettyDerby_Data\Persistent"
-            )
-
-        self.meta_db = MetaDatabase(meta_path=meta_path)
+            meta_parent = self.meta_db.meta_path.parent
+            if (meta_parent / "dat").exists() or meta_parent.exists():
+                self.data_root = meta_parent
+            else:
+                self.data_root = Path(
+                    r"D:\SteamLibrary\steamapps\common\UmamusumePrettyDerby\UmamusumePrettyDerby_Data\Persistent"
+                )
 
     def extract_bundle_assets(
         self, record: AssetRecord
@@ -107,7 +110,7 @@ class ChibiPipeline:
         # 2. Add each submesh
         for mesh_name, obj_str in mesh_objs:
             mesh_data = MeshProcessor.parse_obj_string(obj_str, name=mesh_name)
-            if mesh_data.vertex_count > 0:
+            if mesh_data.vertex_count > 0 and len(mesh_data.indices) > 0:
                 builder.add_mesh(
                     positions=mesh_data.positions,
                     indices=mesh_data.indices,
@@ -137,7 +140,7 @@ class ChibiPipeline:
 
         for mesh_name, obj_str in face_meshes:
             m_data = MeshProcessor.parse_obj_string(obj_str, name=mesh_name)
-            if m_data.vertex_count == 0:
+            if m_data.vertex_count == 0 or len(m_data.indices) == 0:
                 continue
 
             lower_name = mesh_name.lower()
@@ -157,7 +160,7 @@ class ChibiPipeline:
                 alpha_mode = "BLEND"
 
             if feat_key not in mat_cache:
-                tex_img = face_textures.get(feat_key) or face_textures.get("face")
+                tex_img = face_textures.get(feat_key)
                 if tex_img:
                     png_bytes = MeshProcessor.pil_image_to_png_bytes(tex_img)
                     mat_cache[feat_key] = builder.add_texture_png(
@@ -185,6 +188,11 @@ class ChibiPipeline:
         body_id: str = "auto",
         tail_id: str = "0001_00",
         build_assembled: bool = True,
+        include_hair: bool = True,
+        include_body: bool = True,
+        include_face: bool = True,
+        include_tail: bool = True,
+        progress_callback: Optional[Callable[[str, float], None]] = None,
     ) -> Dict[str, Path]:
         """
         Extracts a full modular chibi character set:
@@ -194,18 +202,51 @@ class ChibiPipeline:
         - tail.glb
         - assembled.glb (combined full avatar aligned to body skeleton)
         """
-        out_dir = Path(output_dir) / f"chibi_{chara_id}"
-        out_dir.mkdir(parents=True, exist_ok=True)
-        results: Dict[str, Path] = {}
+        chara_str = str(chara_id).strip()
+        if not chara_str or any(c in chara_str for c in "%*?;'\""):
+            raise ValueError(f"Invalid character ID format: '{chara_id}'")
 
-        clean_id = chara_id.replace("mchr", "")
+        clean_id = chara_str.lower().replace("mchr", "").replace("-", "_")
         tag_id = clean_id if "_" in clean_id else f"{clean_id}_00"
         base_num = tag_id.split("_")[0]
 
+        # Normalize body_id
+        if not body_id or body_id.strip().lower() == "auto":
+            is_auto_body = True
+            actual_body_id = "auto"
+        else:
+            is_auto_body = False
+            clean_body = body_id.strip().lower().replace("mbdy", "").replace("-", "_")
+            if clean_body.isdigit():
+                actual_body_id = f"{int(clean_body):04d}_00"
+            elif "_" in clean_body:
+                b_parts = clean_body.split("_")
+                prefix = f"{int(b_parts[0]):04d}" if b_parts[0].isdigit() else b_parts[0]
+                actual_body_id = f"{prefix}_{b_parts[1]}"
+            else:
+                actual_body_id = f"{clean_body}_00"
+
+        # Normalize tail_id
+        if not tail_id or tail_id.strip().lower() in ("auto", "default", "none"):
+            actual_tail_id = "0001_00"
+        else:
+            clean_tail = tail_id.strip().lower().replace("mtail", "").replace("-", "_")
+            if clean_tail.isdigit():
+                actual_tail_id = f"{int(clean_tail):04d}_00"
+            elif "_" in clean_tail:
+                t_parts = clean_tail.split("_")
+                prefix = f"{int(t_parts[0]):04d}" if t_parts[0].isdigit() else t_parts[0]
+                actual_tail_id = f"{prefix}_{t_parts[1]}"
+            else:
+                actual_tail_id = f"{clean_tail}_00"
+
+        out_dir = Path(output_dir) / f"chibi_{tag_id}"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        results: Dict[str, Path] = {}
+
         with self.meta_db as db:
             # Resolve body: if 'auto', pick character's signature racewear if available
-            actual_body_id = body_id
-            if body_id == "auto" or body_id is None:
+            if is_auto_body:
                 sig_body = [
                     r for r in db.find_assets(f"%mini/body/mbdy{tag_id}%pfb%")
                     if "cloth" not in r.name.lower()
@@ -213,24 +254,39 @@ class ChibiPipeline:
                 actual_body_id = tag_id if sig_body else "0002_00"
 
             # 1. HAIR
+            if progress_callback:
+                progress_callback(f"Resolving Hair assets for mchr{tag_id}...", 0.1)
+
             hair_records = [
                 r for r in db.find_assets(f"%mini/head/mchr{tag_id}%pfb%hair%")
                 if "cloth" not in r.name.lower()
             ]
-            hair_mat_records = db.find_assets(f"%mini/head/mchr{tag_id}%materials%hair%")
+            all_hair_mats = db.find_assets(f"%mini/head/mchr{tag_id}%materials%hair%")
+            hair_mat_records = [
+                r for r in all_hair_mats if "dummycreator" not in r.name.lower()
+            ] or all_hair_mats
+
+            if not hair_records and not db.find_assets(f"%mini/body/mbdy{tag_id}%pfb%"):
+                raise ValueError(f"Character ID '{chara_id}' not found in metadata database.")
 
             hair_meshes: List[Tuple[str, str]] = []
             hair_textures: List[Tuple[str, Image.Image]] = []
-            if hair_records:
+            if hair_records and (include_hair or build_assembled):
+                if progress_callback:
+                    progress_callback(f"Decrypting and extracting Hair bundle for mchr{tag_id}...", 0.2)
                 hair_meshes, _ = self.extract_bundle_assets(hair_records[0])
                 if hair_mat_records:
                     _, hair_textures = self.extract_bundle_assets(hair_mat_records[0])
 
-                results["hair"] = self.compile_modular_glb(
-                    hair_meshes, hair_textures, out_dir / "hair.glb", f"Chibi_{tag_id}_Hair"
-                )
+                if include_hair:
+                    results["hair"] = self.compile_modular_glb(
+                        hair_meshes, hair_textures, out_dir / "hair.glb", f"Chibi_{tag_id}_Hair"
+                    )
 
             # 2. BODY
+            if progress_callback:
+                progress_callback(f"Resolving Body assets (mbdy{actual_body_id})...", 0.3)
+
             body_records = [
                 r for r in db.find_assets(f"%mini/body/mbdy{actual_body_id}%pfb%")
                 if "cloth" not in r.name.lower()
@@ -241,16 +297,22 @@ class ChibiPipeline:
 
             body_meshes: List[Tuple[str, str]] = []
             body_textures: List[Tuple[str, Image.Image]] = []
-            if body_records:
+            if body_records and (include_body or build_assembled):
+                if progress_callback:
+                    progress_callback(f"Decrypting and extracting Body bundle (mbdy{actual_body_id})...", 0.4)
                 body_meshes, _ = self.extract_bundle_assets(body_records[0])
                 if body_tex_records:
                     _, body_textures = self.extract_bundle_assets(body_tex_records[0])
 
-                results["body"] = self.compile_modular_glb(
-                    body_meshes, body_textures, out_dir / "body.glb", f"Chibi_Body_{actual_body_id}"
-                )
+                if include_body:
+                    results["body"] = self.compile_modular_glb(
+                        body_meshes, body_textures, out_dir / "body.glb", f"Chibi_Body_{actual_body_id}"
+                    )
 
             # 3. FACE & FACIAL EXPRESSIONS
+            if progress_callback:
+                progress_callback("Resolving Face & Expression assets...", 0.5)
+
             face_records = [
                 r for r in db.find_assets("%mini/head/mchr0001_00/pfb%face0%")
                 if "cloth" not in r.name.lower()
@@ -259,7 +321,9 @@ class ChibiPipeline:
             face_meshes: List[Tuple[str, str]] = []
             face_tex_map: Dict[str, Image.Image] = {}
 
-            if face_records:
+            if face_records and (include_face or build_assembled):
+                if progress_callback:
+                    progress_callback("Extracting Face mesh & facial expression textures...", 0.6)
                 face_meshes, _ = self.extract_bundle_assets(face_records[0])
 
                 # Query expression textures
@@ -281,32 +345,41 @@ class ChibiPipeline:
                         if t_list:
                             face_tex_map[key] = t_list[0][1]
 
-                results["face"] = self.compile_face_glb(
-                    face_meshes, face_tex_map, out_dir / "face.glb", "Chibi_Face_Base"
-                )
+                if include_face:
+                    results["face"] = self.compile_face_glb(
+                        face_meshes, face_tex_map, out_dir / "face.glb", "Chibi_Face_Base"
+                    )
 
             # 4. TAIL
+            if progress_callback:
+                progress_callback(f"Resolving Tail assets (mtail{actual_tail_id})...", 0.7)
+
             tail_records = [
-                r for r in db.find_assets(f"%mini/tail/mtail{tail_id}%pfb_mtail%")
+                r for r in db.find_assets(f"%mini/tail/mtail{actual_tail_id}%pfb_mtail%")
                 if "cloth" not in r.name.lower()
             ]
-            tail_tex_records = db.find_assets(f"%mini/tail/mtail{tail_id}%{base_num}_diff%")
+            tail_tex_records = db.find_assets(f"%mini/tail/mtail{actual_tail_id}%{base_num}_diff%")
             if not tail_tex_records:
-                tail_tex_records = db.find_assets(f"%mini/tail/mtail{tail_id}%1001_diff%")
+                tail_tex_records = db.find_assets(f"%mini/tail/mtail{actual_tail_id}%1001_diff%")
 
             tail_meshes: List[Tuple[str, str]] = []
             tail_textures: List[Tuple[str, Image.Image]] = []
-            if tail_records:
+            if tail_records and (include_tail or build_assembled):
+                if progress_callback:
+                    progress_callback(f"Decrypting and extracting Tail bundle (mtail{actual_tail_id})...", 0.8)
                 tail_meshes, _ = self.extract_bundle_assets(tail_records[0])
                 if tail_tex_records:
                     _, tail_textures = self.extract_bundle_assets(tail_tex_records[0])
 
-                results["tail"] = self.compile_modular_glb(
-                    tail_meshes, tail_textures, out_dir / "tail.glb", f"Chibi_Tail_{tail_id}"
-                )
+                if include_tail:
+                    results["tail"] = self.compile_modular_glb(
+                        tail_meshes, tail_textures, out_dir / "tail.glb", f"Chibi_Tail_{actual_tail_id}"
+                    )
 
             # 5. ASSEMBLED (Combined all-in-one GLB with skeletal alignment)
-            if build_assembled and "hair" in results and "body" in results:
+            if build_assembled and hair_meshes and body_meshes:
+                if progress_callback:
+                    progress_callback("Compiling assembled GLB with bone offsets...", 0.9)
                 assembled_builder = GLTFBuilder(f"Chibi_{tag_id}_Assembled")
 
                 # (1) Add Body at origin
@@ -318,7 +391,7 @@ class ChibiPipeline:
                     )
                 for b_name, b_obj in body_meshes:
                     b_data = MeshProcessor.parse_obj_string(b_obj, name=f"Body_{b_name}")
-                    if b_data.vertex_count > 0:
+                    if b_data.vertex_count > 0 and len(b_data.indices) > 0:
                         assembled_builder.add_mesh(
                             positions=b_data.positions,
                             indices=b_data.indices,
@@ -338,7 +411,7 @@ class ChibiPipeline:
                     )
                 for t_name, t_obj in tail_meshes:
                     t_data = MeshProcessor.parse_obj_string(t_obj, name=f"Tail_{t_name}")
-                    if t_data.vertex_count > 0:
+                    if t_data.vertex_count > 0 and len(t_data.indices) > 0:
                         assembled_builder.add_mesh(
                             positions=t_data.positions,
                             indices=t_data.indices,
@@ -358,7 +431,7 @@ class ChibiPipeline:
                     )
                 for h_name, h_obj in hair_meshes:
                     h_data = MeshProcessor.parse_obj_string(h_obj, name=f"Hair_{h_name}")
-                    if h_data.vertex_count > 0:
+                    if h_data.vertex_count > 0 and len(h_data.indices) > 0:
                         assembled_builder.add_mesh(
                             positions=h_data.positions,
                             indices=h_data.indices,
@@ -373,7 +446,7 @@ class ChibiPipeline:
                 face_mat_cache: Dict[str, Optional[int]] = {}
                 for f_name, f_obj in face_meshes:
                     f_data = MeshProcessor.parse_obj_string(f_obj, name=f"Face_{f_name}")
-                    if f_data.vertex_count == 0:
+                    if f_data.vertex_count == 0 or len(f_data.indices) == 0:
                         continue
 
                     lower_f = f_name.lower()
@@ -393,7 +466,7 @@ class ChibiPipeline:
                         alpha_m = "BLEND"
 
                     if feat_k not in face_mat_cache:
-                        tex_im = face_tex_map.get(feat_k) or face_tex_map.get("face")
+                        tex_im = face_tex_map.get(feat_k)
                         if tex_im:
                             png_b = MeshProcessor.pil_image_to_png_bytes(tex_im)
                             face_mat_cache[feat_k] = assembled_builder.add_texture_png(
@@ -415,5 +488,8 @@ class ChibiPipeline:
                 assembled_path = out_dir / "assembled.glb"
                 assembled_builder.export_glb(assembled_path)
                 results["assembled"] = assembled_path
+
+        if progress_callback:
+            progress_callback(f"Finished extracting {len(results)} GLB files for {tag_id}.", 1.0)
 
         return results
