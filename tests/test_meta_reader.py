@@ -48,5 +48,12 @@ class TestMetaReader(unittest.TestCase):
             self.assertGreater(len(assets["hair"]), 0)
 
 
+    def test_close_unopened_db_safe(self):
+        db = MetaDatabase()
+        # Closing an un-opened database should be completely safe and no-op
+        db.close()
+        self.assertFalse(db._is_open)
+
+
 if __name__ == "__main__":
     unittest.main()

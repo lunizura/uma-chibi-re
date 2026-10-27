@@ -140,10 +140,10 @@ class MetaDatabase:
 
     def close(self) -> None:
         """Closes the database connection."""
-        if self._is_open and self._db:
+        if self._db and getattr(self._db, "value", None):
             self._mc.sqlite3_close(self._db)
             self._db = c_void_p()
-            self._is_open = False
+        self._is_open = False
 
     def __enter__(self) -> MetaDatabase:
         self.open()
