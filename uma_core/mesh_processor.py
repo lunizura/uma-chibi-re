@@ -66,33 +66,80 @@ class MeshProcessor:
             parts = line.split()
             tag = parts[0]
 
-            if tag == "v":
-                raw_positions.append((float(parts[1]), float(parts[2]), float(parts[3])))
-            elif tag == "vt":
-                raw_uvs.append((float(parts[1]), float(parts[2])))
-            elif tag == "vn":
-                raw_normals.append((float(parts[1]), float(parts[2]), float(parts[3])))
+            if tag == "v" and len(parts) >= 4:
+                try:
+                    raw_positions.append((float(parts[1]), float(parts[2]), float(parts[3])))
+                except ValueError:
+                    continue
+            elif tag == "vt" and len(parts) >= 2:
+                try:
+                    u = float(parts[1])
+                    v = float(parts[2]) if len(parts) >= 3 else 0.0
+                    raw_uvs.append((u, v))
+                except ValueError:
+                    continue
+            elif tag == "vn" and len(parts) >= 4:
+                try:
+                    raw_normals.append((float(parts[1]), float(parts[2]), float(parts[3])))
+                except ValueError:
+                    continue
             elif tag == "f":
-                face_indices: List[int] = []
+                if len(parts) < 4:
+                    continue
+
+                face_verts: List[Tuple[int, Optional[int], Optional[int]]] = []
                 for p in parts[1:]:
                     tokens = p.split("/")
-                    v_i = int(tokens[0]) - 1
-                    vt_i = int(tokens[1]) - 1 if len(tokens) > 1 and tokens[1] else None
-                    vn_i = int(tokens[2]) - 1 if len(tokens) > 2 and tokens[2] else None
+                    try:
+                        v_raw = int(tokens[0])
+                        v_i = v_raw - 1 if v_raw > 0 else len(raw_positions) + v_raw
+                    except (ValueError, IndexError):
+                        continue
 
-                    key = (v_i, vt_i, vn_i)
+                    if not (0 <= v_i < len(raw_positions)):
+                        continue
+
+                    vt_i = None
+                    if len(tokens) > 1 and tokens[1]:
+                        try:
+                            vt_raw = int(tokens[1])
+                            vt_i = vt_raw - 1 if vt_raw > 0 else len(raw_uvs) + vt_raw
+                            if not (0 <= vt_i < len(raw_uvs)):
+                                vt_i = None
+                        except ValueError:
+                            vt_i = None
+
+                    vn_i = None
+                    if len(tokens) > 2 and tokens[2]:
+                        try:
+                            vn_raw = int(tokens[2])
+                            vn_i = vn_raw - 1 if vn_raw > 0 else len(raw_normals) + vn_raw
+                            if not (0 <= vn_i < len(raw_normals)):
+                                vn_i = None
+                        except ValueError:
+                            vn_i = None
+
+                    face_verts.append((v_i, vt_i, vn_i))
+
+                if len(face_verts) < 3:
+                    continue
+
+                face_indices: List[int] = []
+                for key in face_verts:
                     if key not in vert_map:
                         new_idx = len(comb_positions)
                         vert_map[key] = new_idx
-                        comb_positions.append(raw_positions[v_i])
+                        comb_positions.append(raw_positions[key[0]])
 
-                        if vt_i is not None and vt_i < len(raw_uvs):
+                        vt_i = key[1]
+                        if vt_i is not None:
                             u, v = raw_uvs[vt_i]
                             comb_uvs.append((u, 1.0 - v))
                         else:
                             comb_uvs.append((0.0, 0.0))
 
-                        if vn_i is not None and vn_i < len(raw_normals):
+                        vn_i = key[2]
+                        if vn_i is not None:
                             comb_normals.append(raw_normals[vn_i])
                         else:
                             comb_normals.append((0.0, 1.0, 0.0))
