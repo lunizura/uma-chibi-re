@@ -146,9 +146,11 @@ class MeshProcessor:
 
                     face_indices.append(vert_map[key])
 
-                # Fan-triangulation for quads and n-gons
+                # Fan-triangulation for quads and n-gons (skip degenerate zero-area triangles)
                 for i in range(1, len(face_indices) - 1):
-                    indices.extend([face_indices[0], face_indices[i], face_indices[i + 1]])
+                    idx0, idx1, idx2 = face_indices[0], face_indices[i], face_indices[i + 1]
+                    if idx0 != idx1 and idx1 != idx2 and idx0 != idx2:
+                        indices.extend([idx0, idx1, idx2])
 
         return MeshData(
             name=name,

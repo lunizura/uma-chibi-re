@@ -117,6 +117,17 @@ class TestMeshProcessor(unittest.TestCase):
         self.assertEqual(mesh.vertex_count, 3)
         self.assertEqual(mesh.uvs[0], (0.5, 1.0))  # v defaults to 0.0 -> flipped to 1.0
 
+    def test_degenerate_zero_area_triangle_filtered(self):
+        obj_text = """
+        v 0.0 0.0 0.0
+        v 1.0 0.0 0.0
+        v 0.0 1.0 0.0
+        f 1 2 1
+        """
+        mesh = MeshProcessor.parse_obj_string(obj_text, name="DegenerateTri")
+        # Vertices registered, but triangle index buffer omits degenerate triangle (1, 2, 1)
+        self.assertEqual(len(mesh.indices), 0)
+
     def test_pil_image_to_png_bytes(self):
         img = Image.new("RGBA", (16, 16), color=(255, 0, 0, 255))
         png_data = MeshProcessor.pil_image_to_png_bytes(img)
