@@ -134,6 +134,16 @@ class TestMeshProcessor(unittest.TestCase):
         self.assertTrue(png_data.startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertGreater(len(png_data), 50)
 
+    def test_pil_image_modes_and_none(self):
+        # Grayscale "L" mode converts to RGBA cleanly
+        gray = Image.new("L", (8, 8), color=128)
+        gray_png = MeshProcessor.pil_image_to_png_bytes(gray)
+        self.assertTrue(gray_png.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        # None image raises ValueError
+        with self.assertRaises(ValueError):
+            MeshProcessor.pil_image_to_png_bytes(None)
+
 
 if __name__ == "__main__":
     unittest.main()

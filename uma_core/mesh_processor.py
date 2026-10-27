@@ -163,6 +163,13 @@ class MeshProcessor:
     @staticmethod
     def pil_image_to_png_bytes(image: Image.Image) -> bytes:
         """Encodes PIL Image into optimized PNG byte buffer for binary glTF embedding."""
+        if image is None:
+            raise ValueError("Cannot encode None image to PNG bytes")
+
+        img_to_save = image
+        if img_to_save.mode not in ("RGB", "RGBA"):
+            img_to_save = img_to_save.convert("RGBA")
+
         buf = io.BytesIO()
-        image.save(buf, format="PNG", optimize=True)
+        img_to_save.save(buf, format="PNG", optimize=True)
         return buf.getvalue()
