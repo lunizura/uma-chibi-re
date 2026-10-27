@@ -25,8 +25,9 @@ class AssetDecryptor:
     def generate_key_schedule(cls, bundle_key: int) -> bytes:
         """
         Derives the 88-byte cyclical XOR keystream from the 64-bit integer asset key.
+        Accepts both signed (e.g. from SQLite int64) and unsigned 64-bit integers.
         """
-        key_bytes = struct.pack("<q", bundle_key)
+        key_bytes = struct.pack("<Q", bundle_key & 0xFFFFFFFFFFFFFFFF)
         schedule = bytearray(88)
         for i, b in enumerate(cls.DEFAULT_BASE_KEYS):
             for j in range(8):
@@ -49,8 +50,9 @@ class AssetDecryptor:
         schedule = cls.generate_key_schedule(bundle_key)
         schedule_np = np.frombuffer(schedule, dtype=np.uint8)
 
-        # Convert encrypted payload to mutable uint8 array
-        arr = np.frombuffer(bytearray(encrypted_data), dtype=np.uint8).copy()
+        # Convert encrypted payload to mutable uint8 array without redundant copy
+        payload_buf = bytearray(encrypted_data)
+        arr = np.frombuffer(payload_buf, dtype=np.uint8)
 
         # Vectorized rolling XOR over data[256:]
         payload_len = data_len - 256
@@ -59,7 +61,7 @@ class AssetDecryptor:
         keystream_segment = np.tile(schedule_np, num_tiles)[start_phase : start_phase + payload_len]
 
         arr[256:] ^= keystream_segment
-        return arr.tobytes()
+        return bytes(payload_buf)
 
     @classmethod
     def decrypt_file(cls, file_path: Union[str, Path], bundle_key: int) -> bytes:

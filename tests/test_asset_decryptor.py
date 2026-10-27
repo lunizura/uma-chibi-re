@@ -43,5 +43,33 @@ class TestAssetDecryptor(unittest.TestCase):
             self.assertEqual(len(decrypted), bundle_path.stat().st_size)
 
 
+    def test_unsigned_64bit_key(self):
+        # 64-bit unsigned integer with highest bit set (> 2^63 - 1)
+        u64_key = 0xDEADBEEFCAFEBABE
+        schedule = AssetDecryptor.generate_key_schedule(u64_key)
+        self.assertEqual(len(schedule), 88)
+        data = b"\x00" * 300
+        dec = AssetDecryptor.decrypt_bytes(data, u64_key)
+        self.assertEqual(len(dec), 300)
+
+    def test_negative_64bit_key(self):
+        # Negative 64-bit signed integer (as returned by sqlite3_column_int64)
+        neg_key = -3714782755360591654
+        schedule = AssetDecryptor.generate_key_schedule(neg_key)
+        self.assertEqual(len(schedule), 88)
+        data = b"\x00" * 300
+        dec = AssetDecryptor.decrypt_bytes(data, neg_key)
+        self.assertEqual(len(dec), 300)
+
+    def test_short_payload_no_op(self):
+        short = b"UnityFS" + b"\x00" * 100
+        self.assertEqual(AssetDecryptor.decrypt_bytes(short, 12345), short)
+        self.assertEqual(AssetDecryptor.decrypt_bytes(b"", 12345), b"")
+
+    def test_zero_key_no_op(self):
+        data = b"UnityFS" + b"\xFF" * 300
+        self.assertEqual(AssetDecryptor.decrypt_bytes(data, 0), data)
+
+
 if __name__ == "__main__":
     unittest.main()
