@@ -34,81 +34,9 @@ from rich.text import Text
 
 from uma_core.meta_reader import MetaDatabase
 from uma_core.pipeline import ChibiPipeline
-
+from uma_core.chara_names import CHARA_NAMES, get_chara_name
 
 console = Console(legacy_windows=False)
-
-# Well-known Uma character name database for friendly UI output
-CHARA_NAMES: Dict[str, str] = {
-    "1001": "Special Week",
-    "1002": "Silence Suzuka",
-    "1003": "Tokai Teio",
-    "1004": "Maruzensky",
-    "1005": "Fuji Kiseki",
-    "1006": "Oguri Cap",
-    "1007": "Gold Ship",
-    "1008": "Vodka",
-    "1009": "Daiwa Scarlet",
-    "1010": "Taiki Shuttle",
-    "1011": "Grass Wonder",
-    "1012": "Hishi Amazon",
-    "1013": "Mejiro McQueen",
-    "1014": "El Condor Pasa",
-    "1015": "T.M. Opera O",
-    "1016": "Narita Brian",
-    "1017": "Symboli Rudolf",
-    "1018": "Air Groove",
-    "1019": "Agnes Digital",
-    "1020": "Seiun Sky",
-    "1021": "Tamamo Cross",
-    "1022": "Fine Motion",
-    "1023": "Biwa Hayahide",
-    "1024": "Mayano Top Gun",
-    "1025": "Manhattan Cafe",
-    "1026": "Mihono Bourbon",
-    "1027": "Mejiro Ryan",
-    "1028": "Hishi Akebono",
-    "1029": "Yukino Bijin",
-    "1030": "Rice Shower",
-    "1031": "Ines Fujin",
-    "1032": "Agnes Tachyon",
-    "1033": "Admire Vega",
-    "1034": "Inari One",
-    "1035": "Winning Ticket",
-    "1036": "Air Shakur",
-    "1037": "Eishin Flash",
-    "1038": "Curren Chan",
-    "1039": "Kawakami Princess",
-    "1040": "Gold City",
-    "1041": "Sakura Bakushin O",
-    "1042": "Seek the Pearl",
-    "1043": "Shinko Windy",
-    "1044": "Sweep Tosho",
-    "1045": "Super Creek",
-    "1046": "Smart Falcon",
-    "1047": "Zenno Rob Roy",
-    "1048": "Tosen Jordan",
-    "1049": "Nakayama Festa",
-    "1050": "Narita Taishin",
-    "1051": "Nishino Flower",
-    "1052": "Haru Urara",
-    "1053": "Bamboo Memory",
-    "1054": "Biko Pegasus",
-    "1055": "Marvelous Sunday",
-    "1056": "Matikanefukukitaru",
-    "1057": "Mr. C.B.",
-    "1058": "Meisho Doto",
-    "1059": "Mejiro Dober",
-    "1060": "Nice Nature",
-    "1061": "King Halo",
-    "1062": "Matikanetannhauser",
-    "1063": "Ikuno Dictus",
-    "1064": "Mejiro Palmer",
-    "1065": "Daitaku Helios",
-    "1066": "Twin Turbo",
-    "1067": "Satono Diamond",
-    "1068": "Kitasan Black",
-}
 
 
 def print_banner():
@@ -143,7 +71,8 @@ def cmd_list(args):
         cid = c["chara_id"]
         base_id = cid.split("_")[0]
         name = CHARA_NAMES.get(base_id, f"Uma Musume #{base_id}")
-        table.add_row(cid, c["tag"], name, c["hash"][:16] + "...", str(c["key"]))
+        key_val = int(c["key"]) & 0xFFFFFFFFFFFFFFFF
+        table.add_row(cid, c["tag"], name, c["hash"][:16] + "...", f"0x{key_val:016X}")
 
     console.print(table)
     console.print(f"\n[green][OK] Successfully indexed [bold]{len(chars)}[/bold] chibi models.[/green]")
@@ -182,6 +111,10 @@ def cmd_extract(args):
             console.print(f"[bold red]Extraction failed:[/bold red] {e}")
             sys.exit(1)
 
+    if not results:
+        console.print("[bold red]No 3D asset components could be generated for this character ID.[/bold red]")
+        sys.exit(1)
+
     table = Table(title="Generated 3D glTF 2.0 Asset Deliverables")
     table.add_column("Modular Part", style="bold cyan")
     table.add_column("glTF Binary (.glb) File", style="white")
@@ -215,20 +148,31 @@ def cmd_test(args):
 
 
 def main():
+    common_parser = argparse.ArgumentParser(add_help=False)
+    common_parser.add_argument("--meta", help="Path to encrypted meta SQLite file", default=None)
+    common_parser.add_argument("--data", help="Path to Persistent data directory", default=None)
+
     parser = argparse.ArgumentParser(
         prog="uma-chibi-pipeline",
         description="Umamusume Pretty Derby Chibi 3D Asset Reverse Engineering & Modular glTF Exporter",
+        parents=[common_parser],
     )
-    parser.add_argument("--meta", help="Path to encrypted meta SQLite file", default=None)
-    parser.add_argument("--data", help="Path to Persistent data directory", default=None)
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # Subcommand: list
-    subparsers.add_parser("list", help="Scan and list all detected chibi models in local game files")
+    subparsers.add_parser(
+        "list",
+        parents=[common_parser],
+        help="Scan and list all detected chibi models in local game files",
+    )
 
     # Subcommand: extract
-    p_extract = subparsers.add_parser("extract", help="Extract modular glTF 2.0 models for a character")
+    p_extract = subparsers.add_parser(
+        "extract",
+        parents=[common_parser],
+        help="Extract modular glTF 2.0 models for a character",
+    )
     p_extract.add_argument("character_id", help="Character ID (e.g. 1001, 1007, or 1001_00)")
     p_extract.add_argument("-o", "--out", help="Output directory", default="./exports")
     p_extract.add_argument("--body", help="Body costume ID (default: auto)", default="auto")
@@ -236,7 +180,18 @@ def main():
     p_extract.add_argument("--modular-only", action="store_true", help="Skip combined assembled.glb generation")
 
     # Subcommand: test
-    subparsers.add_parser("test", help="Execute automated unit and integration test suite")
+    subparsers.add_parser(
+        "test",
+        parents=[common_parser],
+        help="Execute automated unit and integration test suite",
+    )
+
+    # Subcommand: gui (optional)
+    subparsers.add_parser(
+        "gui",
+        parents=[common_parser],
+        help="Launch the Uma Chibi 3D Asset Studio Windows desktop GUI application",
+    )
 
     args = parser.parse_args()
 
@@ -246,6 +201,12 @@ def main():
         cmd_extract(args)
     elif args.command == "test":
         cmd_test(args)
+    elif args.command == "gui":
+        try:
+            from gui.app import run_gui
+            run_gui(meta_path=args.meta, data_root=args.data)
+        except ImportError:
+            console.print("[bold red]GUI module not found.[/bold red] Please ensure GUI dependencies are installed.")
 
 
 if __name__ == "__main__":
