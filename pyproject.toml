@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uma-chibi-re"
-version = "1.0.0"
+version = "1.1.0"
 description = "Offline Reverse Engineering & Modular glTF 2.0 3D Asset Pipeline for Umamusume: Pretty Derby Chibi Models"
 readme = "README.md"
 requires-python = ">=3.9"
@@ -27,7 +27,9 @@ dependencies = [
     "Pillow>=9.5.0",
     "UnityPy>=1.25.0",
     "rich>=13.0.0",
-    "lz4>=4.3.0"
+    "lz4>=4.3.0",
+    "customtkinter>=5.2.0",
+    "darkdetect>=0.8.0"
 ]
 
 [project.scripts]

@@ -42,7 +42,7 @@ console = Console(legacy_windows=False)
 def print_banner():
     """Prints tool header and reverse engineering credentials banner."""
     banner = Text()
-    banner.append("[*] UMA-CHIBI-PIPELINE v1.0.0 [*]\n", style="bold magenta")
+    banner.append("[*] UMA-CHIBI-PIPELINE v1.1.0 [*]\n", style="bold magenta")
     banner.append("Offline Modular 3D Asset Reverse Engineering & glTF 2.0 Pipeline\n", style="cyan")
     banner.append("AES-256-CBC Decryption | 88-Byte Rolling Keystream | UnityFS Serialization", style="dim white")
     console.print(Panel(banner, border_style="bright_blue", expand=False))
@@ -157,6 +157,7 @@ def main():
         description="Umamusume Pretty Derby Chibi 3D Asset Reverse Engineering & Modular glTF Exporter",
         parents=[common_parser],
     )
+    parser.add_argument("--version", action="version", version="%(prog)s 1.1.0")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 

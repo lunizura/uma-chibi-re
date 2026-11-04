@@ -4,7 +4,8 @@ __pycache__/
 *$py.class
 
 # 3D assets & exports (Strictly no game models uploaded to git)
-assets/
+assets/*
+!assets/app_icon.ico
 extracted_assets/
 exports/
 temp_output/
@@ -29,3 +30,8 @@ htmlcov/
 .idea/
 *.swp
 *.log
+
+# Build artifacts & Agent metadata
+build/
+dist/
+.agents/

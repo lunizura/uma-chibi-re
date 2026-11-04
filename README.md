@@ -1,14 +1,61 @@
 # uma-chibi-re
 
 [![CI](https://github.com/lunizura/uma-chibi-re/actions/workflows/ci.yml/badge.svg)](https://github.com/lunizura/uma-chibi-re/actions)
+[![Release: v1.1.0](https://img.shields.io/badge/Release-v1.1.0-blue.svg)](https://github.com/lunizura/uma-chibi-re/releases)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
+[![GUI: CustomTkinter Studio](https://img.shields.io/badge/GUI-CustomTkinter%20Dark-blueviolet.svg)]()
+[![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078d4.svg)]()
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Format: glTF 2.0](https://img.shields.io/badge/glTF-2.0%20Compliant-green.svg)](https://www.khronos.org/gltf/)
 [![Architecture: Modular 3D](https://img.shields.io/badge/3D-Modular%20(Hair%2BBody%2BFace%2BTail)-purple.svg)]()
 
-High-performance, offline reverse engineering and 3D asset extraction pipeline for **Umamusume: Pretty Derby** Chibi (mini) character models.
+High-performance, offline reverse engineering and 3D asset extraction pipeline for **Umamusume: Pretty Derby** Chibi (mini) character models. Available as both a **standalone Windows Desktop Studio application** and an **interactive CLI pipeline**.
 
 Bypasses multi-layer client-side security (AES-256-CBC SQLite database encryption and rolling 88-byte XOR keystream de-obfuscation) to extract modular 3D components directly into Khronos-compliant binary **glTF 2.0 (`.glb`)** containers ready for Blender, Godot, Unity, or Windows 3D Viewer.
+
+---
+
+## Desktop Studio (GUI Edition)
+
+The repository provides **Uma Chibi 3D Asset Studio**, an immersive desktop application built with `customtkinter` featuring Windows 10/11 DWM dark title bar integration, a custom multi-resolution application icon, and asynchronous multi-threaded extraction.
+
+### Core Features
+
+- **Auto-Detection Engine**: Automatically locates your local Steam or DMM Umamusume `Persistent/meta` database and `Persistent/dat` asset cache on startup.
+- **Debounced Search**: 150ms real-time search filtering across character Japanese/English names, numeric character IDs, and costume tags.
+- **Multi-Selection & Batch Export**: Interactive card gallery with per-card checkboxes, *Select All*, *Clear*, and dynamic selection ratio indicator (`X / Y shown (Z total selected)`).
+- **Live Model Inspection**: Selecting any character displays an inspector card showing character name, costume variant tag, 64-bit encryption key (`0x...`), and hair asset bundle hash.
+- **Modular glTF Component Selectors**: Granular extraction toggles allowing you to export any combination of `assembled.glb`, `hair.glb`, `body.glb`, `face.glb`, and `tail.glb`.
+- **Costume Variant Switcher**: Option dropdown to swap bodies between Signature Racewear (`auto`), Tracen School Uniform (`0002_00`), Winter Uniform (`0003_01`), and Gym Uniform (`0005_00`).
+- **Async Background Worker**: Dedicated non-blocking daemon worker threads (`WorkerTask`) running through thread-safe queues, driving a dynamic progress bar (0.0 to 1.0) and monospace timestamped execution console.
+- **Native Explorer Reveal**: One-click "Open Folder" button opening the destination export directory directly in Windows Explorer (`os.startfile`).
+- **Native Windows Dark Styling**: Immersive dark frame via `ctypes.windll.dwmapi` (`DWMWA_USE_IMMERSIVE_DARK_MODE`) and bespoke high-DPI desktop icon (`assets/app_icon.ico`).
+
+### Three Launch Modes
+
+#### Mode 1: Standalone Portable Executable (Zero Python Setup)
+Download `UmaChibiStudio.exe` from [GitHub Releases v1.1.0](https://github.com/lunizura/uma-chibi-re/releases/tag/v1.1.0). Run directly without installing Python, dependencies, or C compilers:
+
+```powershell
+.\UmaChibiStudio.exe
+```
+
+#### Mode 2: Dedicated GUI Launcher Script
+Run from source using the dedicated launcher entrypoint:
+
+```bash
+python gui_app.py
+# Or supply custom game paths:
+python gui_app.py --meta "C:/Path/To/meta" --data "C:/Path/To/Persistent"
+```
+
+#### Mode 3: Integrated CLI Subcommand
+Launch the studio directly from the core CLI tool:
+
+```bash
+python -m cli.main gui
+python -m cli.main gui --meta "C:/Path/To/meta" --data "C:/Path/To/Persistent"
+```
 
 ---
 
@@ -87,11 +134,11 @@ Decryption throughput drops from **1,436 ms** down to **19.4 ms** (a **73.8x per
 
 ---
 
-## Installation
+## Installation & Setup
 
 ### Prerequisites
-- Python 3.9+
-- Windows x64 (tested on Windows 10/11)
+- Python 3.9+ (Python 3.10+ recommended)
+- Windows x64 (Windows 10/11)
 - Installed Umamusume Pretty Derby (Steam or DMM client)
 
 ```bash
@@ -102,7 +149,7 @@ pip install -r requirements.txt
 
 ---
 
-## Usage
+## CLI Usage
 
 ### 1. Scan Local Chibi Models
 Scans your local game cache and displays an indexed table of discovered character models, hashes, and encryption keys:
@@ -132,19 +179,53 @@ python -m cli.main extract 1007_00 -o exports --body 0002_00
 | `assembled.glb` | ~497 KB | Complete multi-node scene with all components aligned |
 
 ### 3. Run Automated Tests
-Executes the full test suite validating crypto reversibility, database queries, and binary glTF compliance:
+Executes the full test suite validating crypto reversibility, database queries, GUI state machine, and binary glTF compliance:
 
 ```bash
 python -m cli.main test
+# Or with pytest directly:
+pytest
 ```
 
 ---
 
-## Modular Blender Import Workflow
-All generated `.glb` files follow the Khronos glTF 2.0 specification:
-1. Open **Blender** (3.0+).
-2. Go to **File -> Import -> glTF 2.0 (.glb/.gltf)**.
-3. Select `assembled.glb` for the full character, or import `hair.glb`, `body.glb`, `face.glb`, and `tail.glb` as separate objects for custom kitbashing, rigging, or VRChat avatar creation.
+## Building Standalone Executable (PyInstaller)
+
+To compile `UmaChibiStudio.exe` from source on Windows:
+
+```powershell
+# 1. Ensure build tools are installed
+pip install pyinstaller
+
+# 2. Run automated build script
+python scripts/build_exe.py
+
+# Or build via PyInstaller spec directly:
+pyinstaller UmaChibiStudio.spec
+```
+
+The compiled standalone executable is emitted to `dist/UmaChibiStudio.exe` (~34 MB) with embedded `sqlite3mc_x64.dll` C-FFI runtime, CustomTkinter theme assets, and application icon.
+
+---
+
+## 3D Model Inspection & Architecture Decision (ADR-001)
+
+### Inspecting Extracted Models
+All extracted `.glb` files conform to the strict Khronos glTF 2.0 specification:
+
+1. **Native Windows 3D Viewer (Instant)**:
+   - Double-click any `.glb` file (`assembled.glb`, `hair.glb`, etc.) on Windows 10/11 for immediate 360° inspection and lighting controls.
+2. **Blender (3.0+) Workflow**:
+   - Navigate to `File -> Import -> glTF 2.0 (.glb/.gltf)`.
+   - Select `assembled.glb` for the unified model, or import individual parts (`hair.glb`, `body.glb`, `face.glb`, `tail.glb`) for custom kitbashing, rigging, and shader development.
+3. **Web-Based glTF Viewers**:
+   - Drag and drop `.glb` files into [Don McCurdy's glTF Viewer](https://gltf-viewer.donmccurdy.com/) or [Babylon.js Sandbox](https://sandbox.babylonjs.com/).
+
+### Architectural Decision on Web Preview (R5)
+Requirement R5 evaluated whether to deploy an interactive Three.js 3D web preview to GitHub Pages. As formalized in **[ADR-001: Evaluation & Decision on Interactive 3D Web Preview](docs/decisions/ADR-001-3d-web-preview.md)**, web preview deployment is intentionally **skipped**:
+- **Copyright & DMCA Invariants**: Publicly hosting or distributing proprietary Cygames 3D character assets online directly violates copyright boundaries and exposes the repository to DMCA takedown actions.
+- **Existing Superior Tooling**: Native Windows 3D Viewer, Blender, and certified Khronos web viewers render bespoke in-browser viewers redundant with zero added utility.
+- See the full architectural decision record at [`docs/decisions/ADR-001-3d-web-preview.md`](docs/decisions/ADR-001-3d-web-preview.md).
 
 ---
 
