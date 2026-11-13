@@ -13,6 +13,10 @@ High-performance, offline reverse engineering and 3D asset extraction pipeline f
 
 Bypasses multi-layer client-side security (AES-256-CBC SQLite database encryption and rolling 88-byte XOR keystream de-obfuscation) to extract modular 3D components directly into Khronos-compliant binary **glTF 2.0 (`.glb`)** containers ready for Blender, Godot, Unity, or Windows 3D Viewer.
 
+![uma-chibi-re pipeline overview diagram](docs/assets/showcase.png)
+
+*Pipeline overview diagram (illustration, not a screenshot): local game cache → metadata decryption → vectorized bundle decryption → modular glTF 2.0 compilation. Output sizes shown are the example values from the table below; no game assets are distributed with this repository.*
+
 ---
 
 ## Desktop Studio (GUI Edition)
