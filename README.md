@@ -179,13 +179,15 @@ python -m cli.main extract 1007_00 -o exports --body 0002_00
 | `assembled.glb` | ~497 KB | Complete multi-node scene with all components aligned |
 
 ### 3. Run Automated Tests
-Executes the full test suite validating crypto reversibility, database queries, GUI state machine, and binary glTF compliance:
+Executes the test suite validating crypto reversibility, database queries, GUI state machine, and binary glTF compliance:
 
 ```bash
 python -m cli.main test
-# Or with pytest directly:
-pytest
+# Or run unittest discovery directly (matches CI):
+python -m unittest discover tests -v
 ```
+
+> **CI vs. Local Scope:** Locally with the game installed, all **50 tests** execute. In headless GitHub Actions CI (where proprietary game files are intentionally absent), **37 unit tests** execute while 2 integration test classes (`TestMetaReader` and `TestPipeline`) skip gracefully via `unittest.SkipTest`.
 
 ---
 
@@ -233,6 +235,17 @@ Requirement R5 evaluated whether to deploy an interactive Three.js 3D web previe
 - **No Copyrighted Files**: This repository contains **zero copyrighted 3D meshes, textures, audio, or game binaries**.
 - **Offline Client Operation**: This software runs strictly offline against files already downloaded by the legal game client on the user's local machine. It does not interface with Cygames servers, inject into live game memory, or modify game execution.
 - **Educational & Interoperability Research**: Provided strictly for reverse engineering education, data format research, and personal 3D modeling interoperability under fair use principles.
+
+### Bundled Native Dependency Provenance (`sqlite3mc_x64.dll`)
+- **Upstream Project:** [SQLite3MultipleCiphers](https://github.com/utelle/SQLite3MultipleCiphers) (Ulrich Telle)
+- **Version:** `1.5.3.0` (`sqlite3_libversion()` = `3.39.4`, original filename `sqlite3mc.dll`)
+- **File Size:** `1,955,840` bytes (`1.87 MiB`)
+- **SHA-256:** `3F609C066A5840C75E6AAF05BE857768C7327950B32940DCBC0660000050E1F9`
+
+Verify locally on Windows PowerShell:
+```powershell
+Get-FileHash uma_core\sqlite3mc_x64.dll -Algorithm SHA256
+```
 
 ---
 
