@@ -5,7 +5,6 @@ theme.py - Visual styling, colors, and Windows DWM title bar styling.
 from __future__ import annotations
 import ctypes
 from ctypes import c_int, byref, sizeof
-import os
 import sys
 from pathlib import Path
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 import queue
 import threading
 from pathlib import Path
-from typing import List, Dict, Any, Optional
+from typing import List, Optional
 
 from uma_core.meta_reader import MetaDatabase
 from uma_core.pipeline import ChibiPipeline

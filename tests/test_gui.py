@@ -2,7 +2,6 @@
 test_gui.py - Automated unit and integration tests for the Uma Chibi 3D Studio GUI.
 """
 
-import time
 import unittest
 from pathlib import Path
 import sys
@@ -13,9 +12,8 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from gui.app import UmaChibiStudioApp
-from gui.theme import apply_windows_dark_mode, get_resource_path
-from gui.worker import WorkerTask
-from uma_core.chara_names import get_chara_name, CHARA_NAMES
+from gui.theme import get_resource_path
+from uma_core.chara_names import get_chara_name
 
 
 class TestGUIApp(unittest.TestCase):
@@ -24,7 +22,6 @@ class TestGUIApp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            import customtkinter as ctk
             # Initialize a withdrawn app instance for test suite
             cls.app = UmaChibiStudioApp()
             cls.app.withdraw()

@@ -16,7 +16,7 @@ import UnityPy
 
 from .meta_reader import MetaDatabase, AssetRecord
 from .asset_decryptor import AssetDecryptor
-from .mesh_processor import MeshProcessor, MeshData
+from .mesh_processor import MeshProcessor
 from .gltf_exporter import GLTFBuilder
 
 

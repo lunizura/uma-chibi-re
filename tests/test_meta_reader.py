@@ -16,7 +16,7 @@ class TestMetaReader(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            with MetaDatabase() as db:
+            with MetaDatabase():
                 pass
         except Exception as e:
             raise unittest.SkipTest(f"Skipping meta reader integration tests (requires local game installation): {e}")

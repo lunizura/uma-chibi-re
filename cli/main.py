@@ -11,7 +11,6 @@ import argparse
 import sys
 import unittest
 from pathlib import Path
-from typing import Dict, Optional
 
 # Ensure project root is discoverable
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -34,7 +33,7 @@ from rich.text import Text
 
 from uma_core.meta_reader import MetaDatabase
 from uma_core.pipeline import ChibiPipeline
-from uma_core.chara_names import CHARA_NAMES, get_chara_name
+from uma_core.chara_names import CHARA_NAMES
 
 console = Console(legacy_windows=False)
 

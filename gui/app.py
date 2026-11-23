@@ -8,14 +8,13 @@ import os
 import queue
 import subprocess
 import sys
-import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, List, Optional, Set, Any
 
 import customtkinter as ctk
 
-from uma_core.chara_names import CHARA_NAMES, get_chara_name
+from uma_core.chara_names import get_chara_name
 from uma_core.meta_reader import MetaDatabase
 from gui.theme import (
     COLOR_BG_DARK,
@@ -26,7 +25,6 @@ from gui.theme import (
     COLOR_ACCENT_HOVER,
     COLOR_ACCENT_CYAN,
     COLOR_SUCCESS,
-    COLOR_SUCCESS_HOVER,
     COLOR_WARNING,
     COLOR_DANGER,
     COLOR_TEXT_PRIMARY,
@@ -1036,7 +1034,6 @@ class UmaChibiStudioApp(ctk.CTk):
 
                 elif msg_type == "db_loaded":
                     chars = data["characters"]
-                    meta_path = data["meta_path"]
                     self.status_badge.configure(
                         text=f"● Connected ({len(chars)} models indexed)",
                         text_color=COLOR_SUCCESS,

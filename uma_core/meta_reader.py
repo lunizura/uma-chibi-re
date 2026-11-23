@@ -12,7 +12,7 @@ import sys
 from ctypes import c_char_p, c_int, c_int64, c_void_p, byref, POINTER
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, List, Dict, Generator
+from typing import Optional, List, Dict
 
 
 @dataclass(frozen=True)
