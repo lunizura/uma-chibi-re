@@ -215,9 +215,14 @@ class MetaDatabase:
 
     def find_assets(self, pattern: str, limit: Optional[int] = 100) -> List[AssetRecord]:
         """Finds assets matching a SQL LIKE pattern with single-quote escaping."""
-        safe_pattern = pattern.replace("'", "''")
-        if limit is not None and limit > 0:
-            sql = f"SELECT m, n, h, l, e FROM a WHERE n LIKE '{safe_pattern}' LIMIT {limit};"
+        # Pattern wildcards (%/_) are intentional for internal callers; the
+        # user-supplied IDs interpolated into patterns are allowlist-validated
+        # in pipeline.extract_character. Escape quotes/backslashes and coerce
+        # limit to int so neither can break out of the statement (audit B-L7).
+        safe_pattern = pattern.replace("\\", "\\\\").replace("'", "''")
+        safe_limit = int(limit) if limit is not None else None
+        if safe_limit is not None and safe_limit > 0:
+            sql = f"SELECT m, n, h, l, e FROM a WHERE n LIKE '{safe_pattern}' LIMIT {safe_limit};"
         else:
             sql = f"SELECT m, n, h, l, e FROM a WHERE n LIKE '{safe_pattern}';"
         return self.query(sql)

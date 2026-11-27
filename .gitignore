@@ -35,3 +35,9 @@ htmlcov/
 build/
 dist/
 .agents/
+
+# Secrets / local env (audit L: prevent accidental commit)
+.env.*
+!.env.example
+*.pem
+*.key

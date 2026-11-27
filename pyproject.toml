@@ -23,13 +23,13 @@ keywords = [
     "aes-256-cbc"
 ]
 dependencies = [
-    "numpy>=1.24.0",
-    "Pillow>=9.5.0",
-    "UnityPy>=1.25.0",
-    "rich>=13.0.0",
-    "lz4>=4.3.0",
-    "customtkinter>=5.2.0",
-    "darkdetect>=0.8.0"
+    "numpy>=1.24.0,<3",
+    "Pillow>=9.5.0,<13",
+    "UnityPy>=1.25.0,<2",
+    "rich>=13.0.0,<15",
+    "lz4>=4.3.0,<5",
+    "customtkinter>=5.2.0,<7",
+    "darkdetect>=0.8.0,<1"
 ]
 
 [project.scripts]

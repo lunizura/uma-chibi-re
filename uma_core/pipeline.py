@@ -9,6 +9,7 @@ deserialization, and binary glTF 2.0 generation for modular (Head, Body, Face, T
 from __future__ import annotations
 
 import io
+import re
 from pathlib import Path
 from typing import Optional, Dict, List, Tuple, Callable
 from PIL import Image
@@ -203,8 +204,14 @@ class ChibiPipeline:
         - assembled.glb (combined full avatar aligned to body skeleton)
         """
         chara_str = str(chara_id).strip()
-        if not chara_str or any(c in chara_str for c in "%*?;'\""):
+        # Strict allowlist: IDs flow into output paths and SQL LIKE
+        # patterns, so reject separators/traversal/wildcards (audit B-L7).
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", chara_str):
             raise ValueError(f"Invalid character ID format: '{chara_id}'")
+        for _label, _val in (("body_id", body_id), ("tail_id", tail_id)):
+            if _val and _val.strip().lower() not in ("auto", "default", "none") \
+                    and not re.fullmatch(r"[A-Za-z0-9_-]+", _val.strip()):
+                raise ValueError(f"Invalid {_label} format: '{_val}'")
 
         clean_id = chara_str.lower().replace("mchr", "").replace("-", "_")
         tag_id = clean_id if "_" in clean_id else f"{clean_id}_00"
