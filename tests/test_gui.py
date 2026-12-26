@@ -45,10 +45,12 @@ class TestGUIApp(unittest.TestCase):
 
         # Checkbox defaults
         self.assertEqual(self.app.chk_assembled.get(), 1)
+        self.assertEqual(self.app.chk_rigged.get(), 0)
         self.assertEqual(self.app.chk_hair.get(), 1)
         self.assertEqual(self.app.chk_body.get(), 1)
         self.assertEqual(self.app.chk_face.get(), 1)
         self.assertEqual(self.app.chk_tail.get(), 1)
+        self.assertIsNotNone(self.app.anim_entry)
 
     def test_search_filtering(self):
         """Tests live character searching by name, ID, and tag."""
@@ -148,10 +150,12 @@ class TestGUIApp(unittest.TestCase):
         self.app.active_cid = "1001_00"
         try:
             self.app.chk_assembled.deselect()
+            self.app.chk_rigged.deselect()
             self.app.chk_hair.deselect()
             self.app.chk_body.deselect()
             self.app.chk_face.deselect()
             self.app.chk_tail.deselect()
+            self.app.anim_entry.delete(0, "end")
 
             self.app.is_busy = False
             self.app._on_extract_selected_clicked()

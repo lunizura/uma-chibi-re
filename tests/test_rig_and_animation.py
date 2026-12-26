@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from uma_core.gltf_exporter import GLTFBuilder
+from uma_core.meta_reader import AssetRecord
 from uma_core.pipeline import ChibiPipeline
 from uma_core.rig_extractor import (
     AnimationClipData,
@@ -22,8 +23,11 @@ from uma_core.rig_extractor import (
     SkinnedMeshData,
     build_bone_hash_map,
     decode_animation_clip_typetree,
+    decompose_trs_mat4,
+    euler_xyz_deg_to_quat_xyzw,
     eval_dense_curve,
     eval_streamed_curve,
+    mat3_to_quat_xyzw,
     parse_streamed_clip,
     parse_unity_mesh_typetree,
     quat_xyzw_to_mat4,
@@ -283,6 +287,67 @@ class TestAnimationClipDecoder(unittest.TestCase):
         with self.assertRaises(ValueError):
             decode_animation_clip_typetree(clip_tree, {}, fps=24, strict_hashes=True)
 
+    def test_euler_and_non_transform_bindings_decoded_cleanly(self):
+        hmap = build_bone_hash_map(["Position/Hip/Head"])
+        head_hash = next(iter(hmap.keys()))
+        clip_tree = {
+            "m_Name": "euler_plus_blendshape",
+            "m_MuscleClip": {
+                "m_StartTime": 0.0,
+                "m_StopTime": 0.5,
+                "m_Clip": {
+                    "data": {
+                        "m_StreamedClip": {"data": [], "curveCount": 0},
+                        "m_DenseClip": {
+                            "m_FrameCount": 0,
+                            "m_CurveCount": 0,
+                            "m_SampleRate": 0.0,
+                            "m_BeginTime": 0.0,
+                            "m_SampleArray": [],
+                        },
+                        # 1 scalar blendshape weight + 3 Euler degrees (0, 90, 0)
+                        "m_ConstantClip": {"data": [0.75, 0.0, 90.0, 0.0]},
+                    }
+                },
+            },
+            "m_ClipBindingConstant": {
+                "genericBindings": [
+                    {"path": 0x12345678, "attribute": 2, "typeID": 137},  # SMR non-Transform (1 ch)
+                    {"path": head_hash, "attribute": 4, "typeID": 4},     # Transform Euler (3 ch)
+                ]
+            },
+        }
+        clip = decode_animation_clip_typetree(clip_tree, hmap, fps=10, strict_hashes=True)
+        self.assertEqual(clip.unmatched_bindings, 0)
+        self.assertIn("Position/Hip/Head", clip.tracks)
+        q = clip.tracks["Position/Hip/Head"]["rot"][0]
+        expected_q = euler_xyz_deg_to_quat_xyzw(0.0, 90.0, 0.0)
+        np.testing.assert_allclose(q, expected_q, atol=1e-6)
+        self.assertAlmostEqual(q[1], math.sin(math.pi / 4), places=6)
+        self.assertAlmostEqual(q[3], math.cos(math.pi / 4), places=6)
+
+    def test_bindpose_with_non_identity_smr_world(self):
+        w_bone = trs_mat4((0.0, 0.55, -0.02), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+        w_smr = trs_mat4((0.0, 0.4964, -0.0237), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+        # Unity bindpose = inv(W_bone) @ W_smr
+        bp = np.linalg.inv(w_bone) @ w_smr
+        bps, mode = verify_and_normalize_bindposes(["Head"], [bp], {"Head": w_bone}, smr_world=w_smr)
+        self.assertEqual(mode, "row_major")
+        np.testing.assert_allclose(w_bone @ bps[0] @ np.linalg.inv(w_smr), np.eye(4), atol=1e-6)
+
+        # Round-trip mat3_to_quat_xyzw & decompose_trs_mat4
+        q_in = euler_xyz_deg_to_quat_xyzw(25.0, -40.0, 15.0)
+        m_in = trs_mat4((0.12, -0.34, 0.56), q_in, (1.0, 1.0, 1.0))
+        pos_out, q_out, scl_out = decompose_trs_mat4(m_in)
+        np.testing.assert_allclose(pos_out, (0.12, -0.34, 0.56), atol=1e-6)
+        np.testing.assert_allclose(scl_out, (1.0, 1.0, 1.0), atol=1e-6)
+        np.testing.assert_allclose(quat_xyzw_to_mat4(q_out), quat_xyzw_to_mat4(q_in), atol=1e-6)
+        np.testing.assert_allclose(
+            quat_xyzw_to_mat4(mat3_to_quat_xyzw(m_in[:3, :3])),
+            quat_xyzw_to_mat4(q_in),
+            atol=1e-6,
+        )
+
 
 class TestRiggedGLTFExportAndPipeline(unittest.TestCase):
     def test_rigged_animated_glb_spec_compliance(self):
@@ -402,33 +467,118 @@ class TestRiggedGLTFExportAndPipeline(unittest.TestCase):
         with self.assertRaises(ValueError):
             b.add_animation("bad", [0.0, 1.0], [{"node": n0, "path": "translation", "values": [(0, 0, 0)]}])
 
+    def test_resolve_animation_prefers_mini_over_shorter_full_size_path(self):
+        class _FakeDB:
+            def find_assets(self, pattern):
+                return [
+                    AssetRecord("3d", "3d/motion/event/body/type00/anm_eve_type00_dance01_loop", "a" * 32, 100, 1),
+                    AssetRecord("3d", "3d/motion/mini/event/body/type00/anm_min_eve_type00_dance01_loop", "b" * 32, 100, 1),
+                ]
+
+        pipeline = ChibiPipeline.__new__(ChibiPipeline)
+        pipeline.data_root = None
+        chosen = pipeline.resolve_animation_record(_FakeDB(), "dance01_loop")
+        self.assertEqual(
+            chosen.name,
+            "3d/motion/mini/event/body/type00/anm_min_eve_type00_dance01_loop",
+        )
+        # Explicit full non-mini path is still respected when requested verbatim
+        explicit = pipeline.resolve_animation_record(
+            _FakeDB(), "3d/motion/event/body/type00/anm_eve_type00_dance01_loop"
+        )
+        self.assertEqual(explicit.name, "3d/motion/event/body/type00/anm_eve_type00_dance01_loop")
+
+    def test_rotated_head_and_tail_bones_keep_rigid_attachments_aligned_at_rest(self):
+        # Head rotated 45 deg around X, Tail_Ctrl rotated 30 deg around Y in Unity rest pose
+        q_head = euler_xyz_deg_to_quat_xyzw(45.0, 0.0, 0.0)
+        q_tail = euler_xyz_deg_to_quat_xyzw(0.0, 30.0, 0.0)
+        w_root = trs_mat4((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+        w_neck = trs_mat4((0.0, 0.5, -0.02), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+        w_head = w_neck @ trs_mat4((0.0, 0.05, 0.0), q_head, (1.0, 1.0, 1.0))
+        w_tail = trs_mat4((0.0, 0.30, -0.12), q_tail, (1.0, 1.0, 1.0))
+
+        bones = {
+            "Position": BoneNode("Position", "Position", None, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0), w_root),
+            "Position/Neck": BoneNode("Position/Neck", "Neck", "Position", (0.0, 0.5, -0.02), (0.0, 0.0, 0.0, 1.0), (1.0, 1.0, 1.0), w_neck),
+            "Position/Neck/Head": BoneNode("Position/Neck/Head", "Head", "Position/Neck", (0.0, 0.05, 0.0), q_head, (1.0, 1.0, 1.0), w_head),
+            "Position/Tail_Ctrl": BoneNode("Position/Tail_Ctrl", "Tail_Ctrl", "Position", (0.0, 0.30, -0.12), q_tail, (1.0, 1.0, 1.0), w_tail),
+        }
+        skel = SkeletonData(bones=bones, root_paths=["Position"], smr_bone_paths=["Position", "Position/Neck"])
+        body_sm = SkinnedMeshData(
+            name="BodyMesh",
+            positions=np.array([[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.1, 0.5, 0.0]], dtype=np.float32),
+            indices=np.array([0, 1, 2], dtype=np.int32),
+            weights=np.array([[1.0, 0.0, 0.0, 0.0]] * 3, dtype=np.float32),
+            bone_indices=np.array([[0, 0, 0, 0]] * 3, dtype=np.int32),
+            bindposes=[np.linalg.inv(w_root), np.linalg.inv(w_neck)],
+            bone_paths=["Position", "Position/Neck"],
+        )
+        tri_obj = "v 0 0 0\nv 0.1 0 0\nv 0 0.1 0\nf 1 2 3\n"
+        pipeline = ChibiPipeline.__new__(ChibiPipeline)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_glb = Path(tmp) / "rotated_attach.glb"
+            pipeline.compile_rigged_glb(
+                skeleton=skel,
+                body_meshes=[body_sm],
+                body_textures=[],
+                output_path=out_glb,
+                model_name="RotAttach",
+                hair_meshes=[("Hair", tri_obj)],
+                tail_meshes=[("Tail", tri_obj)],
+            )
+            gltf, _ = _read_glb_json_and_bin(out_glb)
+            nodes = gltf["nodes"]
+            parent = {}
+            for i, n in enumerate(nodes):
+                for ch in n.get("children", []):
+                    parent[ch] = i
+
+            def node_world(idx):
+                n = nodes[idx]
+                m = trs_mat4(
+                    n.get("translation", [0.0, 0.0, 0.0]),
+                    n.get("rotation", [0.0, 0.0, 0.0, 1.0]),
+                    n.get("scale", [1.0, 1.0, 1.0]),
+                )
+                return node_world(parent[idx]) @ m if idx in parent else m
+
+            by_name = {n["name"]: i for i, n in enumerate(nodes)}
+            hair_w = node_world(by_name["Hair_Hair"])
+            tail_w = node_world(by_name["Tail_Tail"])
+            # Both Hair and Tail must sit with identity rotation at exact Neck / Tail_Ctrl world positions
+            np.testing.assert_allclose(hair_w[:3, :3], np.eye(3), atol=1e-5)
+            np.testing.assert_allclose(hair_w[:3, 3], unity_to_gltf_pos(w_neck[:3, 3]), atol=1e-5)
+            np.testing.assert_allclose(tail_w[:3, :3], np.eye(3), atol=1e-5)
+            np.testing.assert_allclose(tail_w[:3, 3], unity_to_gltf_pos(w_tail[:3, 3]), atol=1e-5)
+
 
 class TestRiggedRealGameIntegration(unittest.TestCase):
     """End-to-end test on real local Umamusume game assets (skipped when game not installed)."""
 
     def test_real_rigged_and_animated_chibi_export(self):
+        try:
+            pipeline = ChibiPipeline()
+            anims = pipeline.list_animations(filter_text="dance01_loop")
+        except Exception as exc:
+            self.skipTest(f"Skipping real-game rigged test (requires local game install): {exc}")
+        if not anims:
+            self.skipTest("No dance01_loop AnimationClip found in local meta DB")
+
         tmp_dir = Path(tempfile.mkdtemp(prefix="uma_rig_test_"))
         try:
-            try:
-                pipeline = ChibiPipeline()
-                anims = pipeline.list_animations(filter_text="dance01_loop")
-                if not anims:
-                    self.skipTest("No dance01_loop AnimationClip found in local meta DB")
-                clip_path = anims[0].name
-                results = pipeline.extract_character(
-                    chara_id="1001_00",
-                    output_dir=tmp_dir,
-                    build_assembled=False,
-                    include_hair=True,
-                    include_body=True,
-                    include_face=True,
-                    include_tail=True,
-                    rigged=True,
-                    animations=[clip_path],
-                    animation_fps=24,
-                )
-            except Exception as exc:
-                self.skipTest(f"Skipping real-game rigged test (requires local game install): {exc}")
+            # Use short name 'dance01_loop' (matches README CLI) to verify mini clip resolution
+            results = pipeline.extract_character(
+                chara_id="1001_00",
+                output_dir=tmp_dir,
+                build_assembled=False,
+                include_hair=True,
+                include_body=True,
+                include_face=True,
+                include_tail=True,
+                rigged=True,
+                animations=["dance01_loop"],
+                animation_fps=24,
+            )
 
             self.assertIn("rigged", results)
             rig_path = results["rigged"]
@@ -439,9 +589,32 @@ class TestRiggedRealGameIntegration(unittest.TestCase):
             self.assertGreaterEqual(len(gltf.get("skins", [])), 1)
             self.assertGreaterEqual(len(gltf["skins"][0]["joints"]), 20)
             self.assertEqual(len(gltf.get("animations", [])), 1)
-            self.assertGreaterEqual(len(gltf["animations"][0]["channels"]), 10)
+            # Must resolve chibi mini clip (not full-size character clip)
+            self.assertIn("min", gltf["animations"][0]["name"].lower())
+            self.assertGreaterEqual(len(gltf["animations"][0]["channels"]), 50)
+            # No orphan prefab container roots (e.g., pfb_mbdy...) in scene roots
+            root_names = [gltf["nodes"][i]["name"] for i in gltf["scenes"][0]["nodes"]]
+            self.assertFalse(any(n.startswith("pfb_") for n in root_names), f"Orphan prefab root: {root_names}")
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    def test_real_extract_rigged_bundle_works_on_hair_face_and_tail_prefabs(self):
+        try:
+            pipeline = ChibiPipeline()
+            with pipeline.meta_db as db:
+                hair_recs = [r for r in db.find_assets("%mini/head/mchr1005_00%pfb%hair%") if "cloth" not in r.name.lower()]
+                face_recs = [r for r in db.find_assets("%mini/head/mchr0001_00/pfb%face0%") if "cloth" not in r.name.lower()]
+                tail_recs = [r for r in db.find_assets("%mini/tail/mtail0001_00%pfb_mtail%") if "cloth" not in r.name.lower()]
+        except Exception as exc:
+            self.skipTest(f"Skipping real-game prefab rig test (requires local game install): {exc}")
+        if not (hair_recs and face_recs and tail_recs):
+            self.skipTest("Missing local hair/face/tail bundles")
+        for rec in (hair_recs[0], face_recs[0], tail_recs[0]):
+            if not rec.get_bundle_file(pipeline.data_root).exists():
+                self.skipTest(f"Bundle not downloaded locally: {rec.name}")
+            skel, meshes, _ = pipeline.extract_rigged_bundle(rec)
+            self.assertGreater(len(skel.bones), 0)
+            self.assertGreater(len(meshes), 0)
 
 
 if __name__ == "__main__":

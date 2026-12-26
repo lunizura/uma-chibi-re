@@ -511,6 +511,14 @@ class UmaChibiStudioApp(ctk.CTk):
         self.chk_assembled.select()
         self.chk_assembled.grid(row=0, column=0, columnspan=2, padx=12, pady=8, sticky="w")
 
+        self.chk_rigged = ctk.CTkCheckBox(
+            comp_frame,
+            text="Rigged Avatar (assembled_rigged.glb)",
+            font=ctk.CTkFont(size=11, weight="bold"),
+            text_color=COLOR_ACCENT_CYAN,
+        )
+        self.chk_rigged.grid(row=0, column=2, columnspan=2, padx=12, pady=8, sticky="w")
+
         self.chk_hair = ctk.CTkCheckBox(
             comp_frame,
             text="Hair (hair.glb)",
@@ -542,6 +550,24 @@ class UmaChibiStudioApp(ctk.CTk):
         )
         self.chk_tail.select()
         self.chk_tail.grid(row=1, column=3, padx=12, pady=(0, 8), sticky="w")
+
+        # Optional AnimationClip input row (for rigged exports)
+        anim_row = ctk.CTkFrame(comp_frame, fg_color="transparent")
+        anim_row.grid(row=2, column=0, columnspan=4, sticky="ew", padx=12, pady=(0, 8))
+        anim_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(
+            anim_row,
+            text="Animations (optional):",
+            font=ctk.CTkFont(size=11),
+            text_color=COLOR_TEXT_MUTED,
+        ).grid(row=0, column=0, padx=(0, 8), sticky="w")
+        self.anim_entry = ctk.CTkEntry(
+            anim_row,
+            placeholder_text="e.g. dance01_loop, dance05_loop (implies Rigged GLB)",
+            height=26,
+            font=ctk.CTkFont(size=11),
+        )
+        self.anim_entry.grid(row=0, column=1, sticky="ew")
 
         # Action Buttons Row
         action_row = ctk.CTkFrame(export_card, fg_color="transparent")
@@ -862,9 +888,12 @@ class UmaChibiStudioApp(ctk.CTk):
         include_body = bool(self.chk_body.get())
         include_face = bool(self.chk_face.get())
         include_tail = bool(self.chk_tail.get())
+        raw_anims = self.anim_entry.get().strip() if hasattr(self, "anim_entry") else ""
+        animations = [a.strip() for a in raw_anims.split(",") if a.strip()] or None
+        rigged = bool(self.chk_rigged.get()) or bool(animations)
 
-        if not any([build_assembled, include_hair, include_body, include_face, include_tail]):
-            self.log("[WARNING] No export components selected. Please check at least one component (e.g. Assembled Avatar, Hair, Body, Face, or Tail).")
+        if not any([build_assembled, include_hair, include_body, include_face, include_tail, rigged]):
+            self.log("[WARNING] No export components selected. Please check at least one component (e.g. Assembled Avatar, Rigged Avatar, Hair, Body, Face, or Tail).")
             return
 
         # Resolve body costume from costume option dropdown
@@ -895,6 +924,8 @@ class UmaChibiStudioApp(ctk.CTk):
             include_body=include_body,
             include_face=include_face,
             include_tail=include_tail,
+            rigged=rigged,
+            animations=animations,
         )
 
     # -------------------------------------------------------------------------

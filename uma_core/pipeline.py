@@ -11,7 +11,7 @@ from __future__ import annotations
 import io
 import re
 from pathlib import Path
-from typing import Optional, Dict, List, Tuple, Callable
+from typing import Optional, Dict, List, Sequence, Tuple, Callable
 import numpy as np
 from PIL import Image
 import UnityPy
@@ -25,6 +25,7 @@ from .rig_extractor import (
     SkeletonData,
     SkinnedMeshData,
     build_bone_hash_map,
+    decompose_trs_mat4,
     extract_animation_clip_from_env,
     extract_skeleton_and_meshes_from_env,
     unity_to_gltf_indices,
@@ -144,6 +145,53 @@ class ChibiPipeline:
         with self.meta_db as db:
             return db.find_assets(pattern)
 
+    def resolve_animation_record(self, db: MetaDatabase, anim_query: str) -> AssetRecord:
+        """
+        Resolves a user animation query (full path or short clip name such as 'dance01_loop')
+        to the best matching AssetRecord, strictly prioritizing chibi ('3d/motion/mini/')
+        bundles and locally present files over full-size character motions.
+        """
+        q = str(anim_query).strip()
+        if not q or any(c in q for c in "%*?;'\""):
+            raise ValueError(f"Invalid animation query: '{anim_query}'")
+        anim_recs = db.find_assets(f"%{q}%")
+        if not anim_recs:
+            raise ValueError(f"AnimationClip '{anim_query}' not found in metadata database.")
+
+        q_lower = q.lower()
+        data_root = getattr(self, "data_root", None)
+
+        def rank(rec: AssetRecord) -> Tuple[int, int, int, str]:
+            name_l = rec.name.lower()
+            is_mini = "3d/motion/mini/" in name_l
+            is_motion = "3d/motion/" in name_l
+            exact_full = name_l == q_lower
+            exact_leaf = name_l.endswith(f"/{q_lower}")
+
+            if exact_full:
+                tier = 0
+            elif is_mini and exact_leaf:
+                tier = 1
+            elif is_mini:
+                tier = 2
+            elif is_motion and exact_leaf:
+                tier = 3
+            elif is_motion:
+                tier = 4
+            else:
+                tier = 5
+
+            exists_rank = 0
+            if data_root is not None:
+                try:
+                    exists_rank = 0 if rec.get_bundle_file(data_root).exists() else 1
+                except Exception:
+                    exists_rank = 1
+
+            return (tier, exists_rank, len(rec.name), rec.name)
+
+        return min(anim_recs, key=rank)
+
     def compile_rigged_glb(
         self,
         skeleton: SkeletonData,
@@ -181,11 +229,24 @@ class ChibiPipeline:
             )
             bone_node_map[path] = node_idx
 
-        root_bone_idx = (
-            bone_node_map[skeleton.root_paths[0]]
-            if skeleton.root_paths and skeleton.root_paths[0] in bone_node_map
-            else None
-        )
+        def _resolve_skin_root(bone_paths: List[str]) -> Optional[int]:
+            if bone_paths and bone_paths[0] in skeleton.bones:
+                cur = bone_paths[0]
+                seen = set()
+                while cur not in seen:
+                    seen.add(cur)
+                    parent_p = skeleton.bones[cur].parent
+                    if parent_p and parent_p in skeleton.bones:
+                        cur = parent_p
+                    else:
+                        break
+                if cur in bone_node_map:
+                    return bone_node_map[cur]
+            return (
+                bone_node_map[skeleton.root_paths[0]]
+                if skeleton.root_paths and skeleton.root_paths[0] in bone_node_map
+                else None
+            )
 
         # 2. Add Body mesh(es) with glTF skinning
         body_mat_idx = None
@@ -210,7 +271,7 @@ class ChibiPipeline:
                 skin_idx = builder.add_skin(
                     joint_nodes=joint_nodes,
                     inverse_bind_matrices=gltf_ibms,
-                    skeleton_root=root_bone_idx,
+                    skeleton_root=_resolve_skin_root(sm.bone_paths),
                     name=f"{sm.name}_Skin",
                 )
                 joints_attr = sm.bone_indices.tolist()
@@ -228,7 +289,24 @@ class ChibiPipeline:
                 skin_index=skin_idx,
             )
 
-        # 3. Resolve head/neck and tail attachment bones
+        # 3. Resolve head/neck and tail attachment bones (compensating for any rest bone rotation)
+        def _rigid_attach_trs(
+            parent_rest_world: np.ndarray,
+            target_world_pos: Sequence[float],
+        ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]:
+            target_mat = np.eye(4, dtype=np.float64)
+            target_mat[0, 3] = float(target_world_pos[0])
+            target_mat[1, 3] = float(target_world_pos[1])
+            target_mat[2, 3] = float(target_world_pos[2])
+            try:
+                local_mat = np.linalg.inv(parent_rest_world) @ target_mat
+                loc_pos, loc_rot, _ = decompose_trs_mat4(local_mat)
+            except np.linalg.LinAlgError:
+                delta = target_mat[:3, 3] - parent_rest_world[:3, 3]
+                loc_pos = (float(delta[0]), float(delta[1]), float(delta[2]))
+                loc_rot = (0.0, 0.0, 0.0, 1.0)
+            return unity_to_gltf_pos(loc_pos), unity_to_gltf_rot(loc_rot)
+
         head_bone_path = next((p for p in skeleton.bones if p.endswith("/Head") or p == "Head"), None)
         neck_bone_path = next((p for p in skeleton.bones if p.endswith("/Neck") or p == "Neck"), None)
         tail_bone_path = next((p for p in skeleton.bones if p.endswith("/Tail_Ctrl") or p == "Tail_Ctrl"), None)
@@ -236,35 +314,39 @@ class ChibiPipeline:
 
         head_parent_node = None
         head_local_translation = None
+        head_local_rotation = None
         head_static_offset = None
         if head_bone_path and neck_bone_path:
             # Parent to Head so head rotations move Hair & Face, offset back to Neck rest position
             head_parent_node = bone_node_map[head_bone_path]
-            w_head = skeleton.bones[head_bone_path].rest_world
-            w_neck = skeleton.bones[neck_bone_path].rest_world
-            try:
-                delta_unity = (np.linalg.inv(w_head) @ w_neck)[:3, 3]
-            except np.linalg.LinAlgError:
-                delta_unity = w_neck[:3, 3] - w_head[:3, 3]
-            head_local_translation = unity_to_gltf_pos(delta_unity)
+            head_local_translation, head_local_rotation = _rigid_attach_trs(
+                skeleton.bones[head_bone_path].rest_world,
+                skeleton.bones[neck_bone_path].rest_world[:3, 3],
+            )
         elif neck_bone_path:
             head_parent_node = bone_node_map[neck_bone_path]
-            head_local_translation = (0.0, 0.0, 0.0)
+            head_local_translation, head_local_rotation = _rigid_attach_trs(
+                skeleton.bones[neck_bone_path].rest_world,
+                skeleton.bones[neck_bone_path].rest_world[:3, 3],
+            )
         else:
             head_static_offset = self.ATTACHMENT_OFFSETS["hair"]
 
         tail_parent_node = None
         tail_local_translation = None
+        tail_local_rotation = None
         tail_static_offset = None
         if tail_bone_path:
             tail_parent_node = bone_node_map[tail_bone_path]
-            tail_local_translation = (0.0, 0.0, 0.0)
+            tail_local_translation, tail_local_rotation = _rigid_attach_trs(
+                skeleton.bones[tail_bone_path].rest_world,
+                skeleton.bones[tail_bone_path].rest_world[:3, 3],
+            )
         elif hip_bone_path:
             tail_parent_node = bone_node_map[hip_bone_path]
-            w_hip = skeleton.bones[hip_bone_path].rest_world[:3, 3]
-            t_off = self.ATTACHMENT_OFFSETS["tail"]
-            tail_local_translation = unity_to_gltf_pos(
-                (t_off[0] - w_hip[0], t_off[1] - w_hip[1], t_off[2] - w_hip[2])
+            tail_local_translation, tail_local_rotation = _rigid_attach_trs(
+                skeleton.bones[hip_bone_path].rest_world,
+                self.ATTACHMENT_OFFSETS["tail"],
             )
         else:
             tail_static_offset = self.ATTACHMENT_OFFSETS["tail"]
@@ -293,6 +375,7 @@ class ChibiPipeline:
                         offset=tail_static_offset,
                         parent_node=tail_parent_node,
                         node_translation=tail_local_translation,
+                        node_rotation=tail_local_rotation,
                     )
 
         # 5. Attach Hair
@@ -319,6 +402,7 @@ class ChibiPipeline:
                         offset=head_static_offset,
                         parent_node=head_parent_node,
                         node_translation=head_local_translation,
+                        node_rotation=head_local_rotation,
                     )
 
         # 6. Attach Face with multi-material expression mapping
@@ -366,6 +450,7 @@ class ChibiPipeline:
                     offset=head_static_offset,
                     parent_node=head_parent_node,
                     node_translation=head_local_translation,
+                    node_rotation=head_local_rotation,
                 )
 
         # 7. Embed AnimationClips
@@ -623,7 +708,8 @@ class ChibiPipeline:
             if body_records and (include_body or build_assembled or need_rigged):
                 if progress_callback:
                     progress_callback(f"Decrypting and extracting Body bundle (mbdy{actual_body_id})...", 0.4)
-                body_meshes, _ = self.extract_bundle_assets(body_records[0])
+                if include_body or build_assembled:
+                    body_meshes, _ = self.extract_bundle_assets(body_records[0])
                 if body_tex_records:
                     _, body_textures = self.extract_bundle_assets(body_tex_records[0])
 
@@ -821,16 +907,7 @@ class ChibiPipeline:
 
                 decoded_clips: List[AnimationClipData] = []
                 for anim_query in animations or []:
-                    q = str(anim_query).strip()
-                    if not q or any(c in q for c in "%*?;'\""):
-                        raise ValueError(f"Invalid animation query: '{anim_query}'")
-                    anim_recs = db.find_assets(f"%{q}%")
-                    anim_recs = [r for r in anim_recs if "3d/motion/" in r.name.lower()] or anim_recs
-                    if not anim_recs:
-                        raise ValueError(f"AnimationClip '{anim_query}' not found in metadata database.")
-                    # Prefer exact name match, else shortest matching path
-                    exact = [r for r in anim_recs if r.name == q or r.name.endswith(f"/{q}")]
-                    chosen_rec = exact[0] if exact else sorted(anim_recs, key=lambda r: len(r.name))[0]
+                    chosen_rec = self.resolve_animation_record(db, anim_query)
                     if progress_callback:
                         progress_callback(f"Decoding AnimationClip {chosen_rec.name.split('/')[-1]}...", 0.96)
                     clip = self.extract_animation_clip(chosen_rec, hash_to_path=hash_to_path, fps=animation_fps)
@@ -844,12 +921,12 @@ class ChibiPipeline:
                     body_textures=body_textures,
                     output_path=rigged_path,
                     model_name=f"Chibi_{tag_id}_Rigged",
-                    hair_meshes=hair_meshes if include_hair else None,
-                    hair_textures=hair_textures if include_hair else None,
-                    face_meshes=face_meshes if include_face else None,
-                    face_tex_map=face_tex_map if include_face else None,
-                    tail_meshes=tail_meshes if include_tail else None,
-                    tail_textures=tail_textures if include_tail else None,
+                    hair_meshes=hair_meshes or None,
+                    hair_textures=hair_textures or None,
+                    face_meshes=face_meshes or None,
+                    face_tex_map=face_tex_map or None,
+                    tail_meshes=tail_meshes or None,
+                    tail_textures=tail_textures or None,
                     clips=decoded_clips,
                 )
                 results["rigged"] = rigged_path

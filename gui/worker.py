@@ -58,6 +58,9 @@ class WorkerTask:
         include_body: bool = True,
         include_face: bool = True,
         include_tail: bool = True,
+        rigged: bool = False,
+        animations: Optional[List[str]] = None,
+        animation_fps: int = 24,
     ) -> threading.Thread:
         thread = threading.Thread(
             target=self._run_extraction,
@@ -73,6 +76,9 @@ class WorkerTask:
                 include_body,
                 include_face,
                 include_tail,
+                rigged,
+                animations,
+                animation_fps,
             ),
             daemon=True,
             name="Worker-Extraction",
@@ -93,6 +99,9 @@ class WorkerTask:
         include_body: bool,
         include_face: bool,
         include_tail: bool,
+        rigged: bool = False,
+        animations: Optional[List[str]] = None,
+        animation_fps: int = 24,
     ):
         total = len(chara_ids)
         out_path = Path(output_dir)
@@ -136,6 +145,9 @@ class WorkerTask:
                         include_body=include_body,
                         include_face=include_face,
                         include_tail=include_tail,
+                        rigged=rigged,
+                        animations=animations,
+                        animation_fps=animation_fps,
                         progress_callback=on_progress,
                     )
                     success_count += 1

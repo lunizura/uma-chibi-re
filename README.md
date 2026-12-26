@@ -29,7 +29,7 @@ The repository provides **Uma Chibi 3D Asset Studio**, an immersive desktop appl
 - **Debounced Search**: 150ms real-time search filtering across character Japanese/English names, numeric character IDs, and costume tags.
 - **Multi-Selection & Batch Export**: Interactive card gallery with per-card checkboxes, *Select All*, *Clear*, and dynamic selection ratio indicator (`X / Y shown (Z total selected)`).
 - **Live Model Inspection**: Selecting any character displays an inspector card showing character name, costume variant tag, 64-bit encryption key (`0x...`), and hair asset bundle hash.
-- **Modular glTF Component Selectors**: Granular extraction toggles allowing you to export any combination of `assembled.glb`, `hair.glb`, `body.glb`, `face.glb`, and `tail.glb`.
+- **Modular & Rigged glTF Selectors**: Granular extraction toggles allowing you to export any combination of `assembled.glb`, `assembled_rigged.glb` (with optional in-game `AnimationClip` names), `hair.glb`, `body.glb`, `face.glb`, and `tail.glb`.
 - **Costume Variant Switcher**: Option dropdown to swap bodies between Signature Racewear (`auto`), Tracen School Uniform (`0002_00`), Winter Uniform (`0003_01`), and Gym Uniform (`0005_00`).
 - **Async Background Worker**: Dedicated non-blocking daemon worker threads (`WorkerTask`) running through thread-safe queues, driving a dynamic progress bar (0.0 to 1.0) and monospace timestamped execution console.
 - **Native Explorer Reveal**: One-click "Open Folder" button opening the destination export directory directly in Windows Explorer (`os.startfile`).
@@ -38,7 +38,7 @@ The repository provides **Uma Chibi 3D Asset Studio**, an immersive desktop appl
 ### Three Launch Modes
 
 #### Mode 1: Standalone Portable Executable (Zero Python Setup)
-Download `UmaChibiStudio.exe` from [GitHub Releases v1.1.0](https://github.com/lunizura/uma-chibi-re/releases/tag/v1.1.0). Run directly without installing Python, dependencies, or C compilers:
+Download `UmaChibiStudio.exe` from [GitHub Releases v1.2.0](https://github.com/lunizura/uma-chibi-re/releases/tag/v1.2.0). Run directly without installing Python, dependencies, or C compilers:
 
 ```powershell
 .\UmaChibiStudio.exe
@@ -196,7 +196,7 @@ python -m cli.main test
 python -m unittest discover tests -v
 ```
 
-> **CI vs. Local Scope:** Locally with the game installed, all **63 tests** execute (including real-game rigged + animated `.glb` export). In headless GitHub Actions CI (where proprietary game files are intentionally absent), **49 unit tests** execute while local-game integration test classes (`TestMetaReader`, `TestPipeline`, and `TestRiggedRealGameIntegration`) skip gracefully via `unittest.SkipTest`.
+> **CI vs. Local Scope:** Locally with the game installed, all **68 tests** execute (including real-game rigged + animated `.glb` export and hair/face/tail prefab rig extraction). In headless GitHub Actions CI (where proprietary game files are intentionally absent), **53 unit tests** execute while local-game integration test classes (`TestMetaReader`, `TestPipeline`, and `TestRiggedRealGameIntegration`) skip gracefully via `unittest.SkipTest`.
 
 ---
 

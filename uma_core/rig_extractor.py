@@ -124,6 +124,82 @@ def quat_xyzw_to_mat4(q: Sequence[float]) -> np.ndarray:
     )
 
 
+def mat3_to_quat_xyzw(rot3: np.ndarray) -> Tuple[float, float, float, float]:
+    """Converts a 3x3 proper rotation matrix into a normalized (x, y, z, w) quaternion."""
+    m = np.asarray(rot3, dtype=np.float64)
+    trace = float(m[0, 0] + m[1, 1] + m[2, 2])
+    if trace > 0.0:
+        s = math.sqrt(trace + 1.0) * 2.0
+        qw = 0.25 * s
+        qx = (m[2, 1] - m[1, 2]) / s
+        qy = (m[0, 2] - m[2, 0]) / s
+        qz = (m[1, 0] - m[0, 1]) / s
+    elif m[0, 0] > m[1, 1] and m[0, 0] > m[2, 2]:
+        s = math.sqrt(max(1.0 + m[0, 0] - m[1, 1] - m[2, 2], 1e-12)) * 2.0
+        qw = (m[2, 1] - m[1, 2]) / s
+        qx = 0.25 * s
+        qy = (m[0, 1] + m[1, 0]) / s
+        qz = (m[0, 2] + m[2, 0]) / s
+    elif m[1, 1] > m[2, 2]:
+        s = math.sqrt(max(1.0 + m[1, 1] - m[0, 0] - m[2, 2], 1e-12)) * 2.0
+        qw = (m[0, 2] - m[2, 0]) / s
+        qx = (m[0, 1] + m[1, 0]) / s
+        qy = 0.25 * s
+        qz = (m[1, 2] + m[2, 1]) / s
+    else:
+        s = math.sqrt(max(1.0 + m[2, 2] - m[0, 0] - m[1, 1], 1e-12)) * 2.0
+        qw = (m[1, 0] - m[0, 1]) / s
+        qx = (m[0, 2] + m[2, 0]) / s
+        qy = (m[1, 2] + m[2, 1]) / s
+        qz = 0.25 * s
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if norm <= 1e-8:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (float(qx / norm), float(qy / norm), float(qz / norm), float(qw / norm))
+
+
+def decompose_trs_mat4(
+    mat: np.ndarray,
+) -> Tuple[Tuple[float, float, float], Tuple[float, float, float, float], Tuple[float, float, float]]:
+    """Decomposes a 4x4 TRS affine matrix into (translation, quat_xyzw, scale)."""
+    m = np.asarray(mat, dtype=np.float64)
+    pos = (float(m[0, 3]), float(m[1, 3]), float(m[2, 3]))
+    sx = float(np.linalg.norm(m[:3, 0]))
+    sy = float(np.linalg.norm(m[:3, 1]))
+    sz = float(np.linalg.norm(m[:3, 2]))
+    rot3 = np.eye(3, dtype=np.float64)
+    if sx > 1e-8:
+        rot3[:, 0] = m[:3, 0] / sx
+    if sy > 1e-8:
+        rot3[:, 1] = m[:3, 1] / sy
+    if sz > 1e-8:
+        rot3[:, 2] = m[:3, 2] / sz
+    if float(np.linalg.det(rot3)) < 0.0:
+        sx = -sx
+        rot3[:, 0] = -rot3[:, 0]
+    quat = mat3_to_quat_xyzw(rot3)
+    return pos, quat, (sx if sx != 0.0 else 1.0, sy if sy != 0.0 else 1.0, sz if sz != 0.0 else 1.0)
+
+
+def euler_xyz_deg_to_quat_xyzw(rx_deg: float, ry_deg: float, rz_deg: float) -> Tuple[float, float, float, float]:
+    """Converts Unity Euler angles (degrees, ZXY intrinsic = R_y @ R_x @ R_z) to unit quaternion (x, y, z, w)."""
+    hx = math.radians(float(rx_deg)) * 0.5
+    hy = math.radians(float(ry_deg)) * 0.5
+    hz = math.radians(float(rz_deg)) * 0.5
+    cx, sx = math.cos(hx), math.sin(hx)
+    cy, sy = math.cos(hy), math.sin(hy)
+    cz, sz = math.cos(hz), math.sin(hz)
+    # q = q_y * q_x * q_z
+    qx = cy * sx * cz + sy * cx * sz
+    qy = sy * cx * cz - cy * sx * sz
+    qz = cy * cx * sz - sy * sx * cz
+    qw = cy * cx * cz + sy * sx * sz
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if norm <= 1e-8:
+        return (0.0, 0.0, 0.0, 1.0)
+    return (qx / norm, qy / norm, qz / norm, qw / norm)
+
+
 def trs_mat4(
     pos: Sequence[float], quat_xyzw: Sequence[float], scale: Sequence[float]
 ) -> np.ndarray:
@@ -396,9 +472,12 @@ def verify_and_normalize_bindposes(
     bindposes: Sequence[np.ndarray],
     world_mats: Dict[str, np.ndarray],
     tolerance: float = 1e-2,
+    smr_world: Optional[np.ndarray] = None,
 ) -> Tuple[List[np.ndarray], str]:
     """
-    Validates m_BindPose against rest-pose bone world matrices (W @ B == I).
+    Validates m_BindPose against rest-pose bone world matrices:
+      W_bone @ B @ inv(W_smr) == I
+    (reducing to W_bone @ B == I when the SkinnedMeshRenderer transform W_smr is identity).
     Automatically detects row-major vs transposed matrix storage in Unity typetrees.
     """
     if len(smr_bone_paths) != len(bindposes):
@@ -409,6 +488,7 @@ def verify_and_normalize_bindposes(
         return [], "empty"
 
     eye = np.eye(4, dtype=np.float64)
+    inv_smr = np.linalg.inv(np.asarray(smr_world, dtype=np.float64)) if smr_world is not None else eye
     max_err_as_is = 0.0
     max_err_t = 0.0
     for bone_path, bp in zip(smr_bone_paths, bindposes):
@@ -416,8 +496,8 @@ def verify_and_normalize_bindposes(
             raise ValueError(f"SMR bone '{bone_path}' missing from skeleton hierarchy")
         w_mat = world_mats[bone_path]
         b_mat = np.asarray(bp, dtype=np.float64)
-        max_err_as_is = max(max_err_as_is, float(np.max(np.abs(w_mat @ b_mat - eye))))
-        max_err_t = max(max_err_t, float(np.max(np.abs(w_mat @ b_mat.T - eye))))
+        max_err_as_is = max(max_err_as_is, float(np.max(np.abs(w_mat @ b_mat @ inv_smr - eye))))
+        max_err_t = max(max_err_t, float(np.max(np.abs(w_mat @ b_mat.T @ inv_smr - eye))))
 
     if max_err_as_is <= max_err_t and max_err_as_is <= tolerance:
         return [np.asarray(b, dtype=np.float64) for b in bindposes], "row_major"
@@ -425,8 +505,8 @@ def verify_and_normalize_bindposes(
         return [np.asarray(b, dtype=np.float64).T for b in bindposes], "transposed"
 
     raise ValueError(
-        f"BindPose identity verification failed: max|W@B - I|={max_err_as_is:.6f}, "
-        f"max|W@B.T - I|={max_err_t:.6f} (tolerance={tolerance})"
+        f"BindPose identity verification failed: max|W@B@inv(W_smr) - I|={max_err_as_is:.6f}, "
+        f"max|W@B.T@inv(W_smr) - I|={max_err_t:.6f} (tolerance={tolerance})"
     )
 
 
@@ -439,6 +519,7 @@ def extract_skeleton_and_meshes_from_env(
     """
     gos: Dict[int, str] = {}
     transforms: Dict[int, Dict[str, Any]] = {}
+    go_to_tid: Dict[int, int] = {}
     smrs: List[Dict[str, Any]] = []
     meshes_by_id: Dict[int, Tuple[str, Dict[str, Any]]] = {}
     textures: List[Tuple[str, Any]] = []
@@ -449,7 +530,11 @@ def extract_skeleton_and_meshes_from_env(
             t = obj.read_typetree()
             gos[obj.path_id] = t.get("m_Name", f"GO_{obj.path_id}")
         elif tname == "Transform":
-            transforms[obj.path_id] = obj.read_typetree()
+            tt = obj.read_typetree()
+            transforms[obj.path_id] = tt
+            go_pid = tt.get("m_GameObject", {}).get("m_PathID", 0)
+            if go_pid:
+                go_to_tid[go_pid] = obj.path_id
         elif tname == "SkinnedMeshRenderer":
             smrs.append(obj.read_typetree())
         elif tname == "Mesh":
@@ -464,17 +549,79 @@ def extract_skeleton_and_meshes_from_env(
             except Exception:
                 pass
 
+    # Build child lists and true full-hierarchy world matrices (preserving prefab root transforms)
+    children_by_tid: Dict[int, List[int]] = {tid: [] for tid in transforms}
+    for tid, tr in transforms.items():
+        ftid = tr["m_Father"]["m_PathID"]
+        if ftid and ftid in transforms:
+            children_by_tid[ftid].append(tid)
+
+    full_world_by_tid: Dict[int, np.ndarray] = {}
+
+    def get_full_world(tid: int, visiting: set) -> np.ndarray:
+        if tid in full_world_by_tid:
+            return full_world_by_tid[tid]
+        if tid in visiting:
+            return np.eye(4, dtype=np.float64)
+        visiting.add(tid)
+        tr = transforms[tid]
+        pos = tr["m_LocalPosition"]
+        rot = tr["m_LocalRotation"]
+        scl = tr["m_LocalScale"]
+        local = trs_mat4(
+            (float(pos["x"]), float(pos["y"]), float(pos["z"])),
+            (float(rot["x"]), float(rot["y"]), float(rot["z"]), float(rot["w"])),
+            (float(scl["x"]), float(scl["y"]), float(scl["z"])),
+        )
+        ftid = tr["m_Father"]["m_PathID"]
+        if ftid and ftid in transforms:
+            w = get_full_world(ftid, visiting) @ local
+        else:
+            w = local
+        full_world_by_tid[tid] = w
+        visiting.discard(tid)
+        return w
+
+    for tid in transforms:
+        get_full_world(tid, set())
+
+    # Identify all Transform path_ids referenced as SMR bones or SMR GameObject owners
+    all_smr_bone_tids = {
+        b.get("m_PathID", 0)
+        for smr in smrs
+        for b in smr.get("m_Bones", [])
+        if b.get("m_PathID", 0) in transforms
+    }
+    smr_owner_tids = {
+        go_to_tid[smr.get("m_GameObject", {}).get("m_PathID", 0)]
+        for smr in smrs
+        if smr.get("m_GameObject", {}).get("m_PathID", 0) in go_to_tid
+    }
+
+    # Prefab container roots (top-level nodes with children that are NOT themselves SMR bones)
+    # are stripped from Unity AnimationClip relative paths, with their transform folded into
+    # direct children so rest_world matrices match Unity world space identically.
+    stripped_root_tids = {
+        tid
+        for tid, tr in transforms.items()
+        if (not tr["m_Father"]["m_PathID"] or tr["m_Father"]["m_PathID"] not in transforms)
+        and len(children_by_tid.get(tid, [])) > 0
+        and tid not in all_smr_bone_tids
+    }
+
     def get_full_path(tid: int) -> str:
         parts: List[str] = []
         cur = tid
         seen = set()
         while cur and cur in transforms and cur not in seen:
             seen.add(cur)
+            if cur in stripped_root_tids and parts:
+                break
             tr = transforms[cur]
             parts.append(gos.get(tr["m_GameObject"]["m_PathID"], "?"))
             cur = tr["m_Father"]["m_PathID"]
         parts.reverse()
-        return "/".join(parts[1:]) if len(parts) > 1 else (parts[0] if parts else "")
+        return "/".join(parts)
 
     bones: Dict[str, BoneNode] = {}
     tid_to_path: Dict[int, str] = {}
@@ -483,23 +630,44 @@ def extract_skeleton_and_meshes_from_env(
         if not path:
             continue
         tid_to_path[tid] = path
+
+        # Skip prefab root container and pure leaf SMR holder GameObjects (not joints)
+        if tid in stripped_root_tids:
+            continue
+        if tid in smr_owner_tids and tid not in all_smr_bone_tids and not children_by_tid.get(tid):
+            continue
+
         parent_tid = tr["m_Father"]["m_PathID"]
-        parent_path = get_full_path(parent_tid) if (parent_tid and parent_tid in transforms) else None
-        if parent_path == path or "/" not in path:
+        if parent_tid in stripped_root_tids:
+            # Fold stripped prefab root's transform into this top-level bone so local TRS reproduces full_world
+            local_pos, local_rot, local_scale = decompose_trs_mat4(full_world_by_tid[tid])
             parent_path = None
-        pos = tr["m_LocalPosition"]
-        rot = tr["m_LocalRotation"]
-        scl = tr["m_LocalScale"]
+        else:
+            parent_path = (
+                get_full_path(parent_tid)
+                if (parent_tid and parent_tid in transforms and parent_tid not in stripped_root_tids)
+                else None
+            )
+            if parent_path == path:
+                parent_path = None
+            pos = tr["m_LocalPosition"]
+            rot = tr["m_LocalRotation"]
+            scl = tr["m_LocalScale"]
+            local_pos = (float(pos["x"]), float(pos["y"]), float(pos["z"]))
+            local_rot = (float(rot["x"]), float(rot["y"]), float(rot["z"]), float(rot["w"]))
+            local_scale = (float(scl["x"]), float(scl["y"]), float(scl["z"]))
+
         bones[path] = BoneNode(
             path=path,
             name=path.split("/")[-1],
             parent=parent_path,
-            local_pos=(float(pos["x"]), float(pos["y"]), float(pos["z"])),
-            local_rot=(float(rot["x"]), float(rot["y"]), float(rot["z"]), float(rot["w"])),
-            local_scale=(float(scl["x"]), float(scl["y"]), float(scl["z"])),
+            local_pos=local_pos,
+            local_rot=local_rot,
+            local_scale=local_scale,
+            rest_world=full_world_by_tid[tid],
         )
 
-    # Topological parent-first ordering and rest-world matrix computation
+    # Topological parent-first ordering and rest-world matrix verification
     ordered_bones: Dict[str, BoneNode] = {}
     world_mats: Dict[str, np.ndarray] = {}
 
@@ -527,7 +695,7 @@ def extract_skeleton_and_meshes_from_env(
 
     root_paths = [p for p, b in ordered_bones.items() if b.parent is None or b.parent not in ordered_bones]
 
-    # Parse meshes; bind SMR bone lists & validate m_BindPose
+    # Parse meshes; bind SMR bone lists & validate m_BindPose against bone & SMR world matrices
     extracted_meshes: List[SkinnedMeshData] = []
     primary_smr_bones: List[str] = []
     bindpose_mode = "row_major"
@@ -543,11 +711,14 @@ def extract_skeleton_and_meshes_from_env(
         smr_bone_paths = [
             tid_to_path[b["m_PathID"]]
             for b in smr.get("m_Bones", [])
-            if b.get("m_PathID") in tid_to_path
+            if b.get("m_PathID") in tid_to_path and tid_to_path[b["m_PathID"]] in world_mats
         ]
+        smr_go_pid = smr.get("m_GameObject", {}).get("m_PathID", 0)
+        smr_tid = go_to_tid.get(smr_go_pid)
+        smr_world = full_world_by_tid.get(smr_tid) if smr_tid is not None else None
         if parsed.bindposes and len(smr_bone_paths) == len(parsed.bindposes):
             norm_bps, bp_mode = verify_and_normalize_bindposes(
-                smr_bone_paths, parsed.bindposes, world_mats
+                smr_bone_paths, parsed.bindposes, world_mats, smr_world=smr_world
             )
             parsed.bindposes = norm_bps
             parsed.bone_paths = smr_bone_paths
@@ -709,18 +880,21 @@ def decode_animation_clip_typetree(
             return float(const_data[c_idx])
         return 0.0
 
-    # Unity genericBinding attribute codes: 1=Position(3), 2=Rotation(4), 3=Scale(3), 4=Euler(3)
-    ch_sizes = {1: 3, 2: 4, 3: 3, 4: 3}
-    bindings: List[Tuple[Optional[str], int, int, int]] = []
+    # Unity genericBinding attribute codes for Transform (typeID == 4):
+    # 1=Position(3), 2=Rotation(4), 3=Scale(3), 4=Euler(3).
+    # Non-Transform bindings (e.g. BlendShape/GameObject) consume 1 scalar channel.
+    transform_ch_sizes = {1: 3, 2: 4, 3: 3, 4: 3}
+    bindings: List[Tuple[Optional[str], int, int, int, int]] = []
     cur = 0
     unmatched = 0
     for b in gb:
+        type_id = int(b.get("typeID", 4))
         attr = int(b.get("attribute", 0))
-        sz = ch_sizes.get(attr, 1)
-        bpath = hash_to_path.get(int(b.get("path", 0)) & 0xFFFFFFFF)
-        if bpath is None:
+        sz = transform_ch_sizes.get(attr, 1) if type_id == 4 else 1
+        bpath = hash_to_path.get(int(b.get("path", 0)) & 0xFFFFFFFF) if type_id == 4 else None
+        if type_id == 4 and bpath is None:
             unmatched += 1
-        bindings.append((bpath, attr, cur, sz))
+        bindings.append((bpath, type_id, attr, cur, sz))
         cur += sz
 
     if cur != total_ch:
@@ -741,8 +915,8 @@ def decode_animation_clip_typetree(
         rel_times = [t - start_t for t in sample_times]
 
     tracks: Dict[str, Dict[str, List[Tuple[float, ...]]]] = {}
-    for bpath, attr, off, sz in bindings:
-        if bpath is None or attr not in (1, 2, 3):
+    for bpath, type_id, attr, off, sz in bindings:
+        if type_id != 4 or bpath is None or attr not in (1, 2, 3, 4):
             continue
         entry = tracks.setdefault(bpath, {})
         frames: List[Tuple[float, ...]] = []
@@ -754,8 +928,12 @@ def decode_animation_clip_typetree(
                     vals = [0.0, 0.0, 0.0, 1.0]
                 else:
                     vals = [v / norm for v in vals]
-            frames.append(tuple(vals))
-        key = {1: "pos", 2: "rot", 3: "scale"}[attr]
+                frames.append(tuple(vals))
+            elif attr == 4:
+                frames.append(euler_xyz_deg_to_quat_xyzw(vals[0], vals[1], vals[2]))
+            else:
+                frames.append(tuple(vals))
+        key = {1: "pos", 2: "rot", 3: "scale", 4: "rot"}[attr]
         entry[key] = frames
 
     return AnimationClipData(
