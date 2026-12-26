@@ -12,6 +12,7 @@ import io
 import re
 from pathlib import Path
 from typing import Optional, Dict, List, Tuple, Callable
+import numpy as np
 from PIL import Image
 import UnityPy
 
@@ -19,6 +20,21 @@ from .meta_reader import MetaDatabase, AssetRecord
 from .asset_decryptor import AssetDecryptor
 from .mesh_processor import MeshProcessor
 from .gltf_exporter import GLTFBuilder
+from .rig_extractor import (
+    AnimationClipData,
+    SkeletonData,
+    SkinnedMeshData,
+    build_bone_hash_map,
+    extract_animation_clip_from_env,
+    extract_skeleton_and_meshes_from_env,
+    unity_to_gltf_indices,
+    unity_to_gltf_mat4,
+    unity_to_gltf_normals,
+    unity_to_gltf_pos,
+    unity_to_gltf_positions,
+    unity_to_gltf_rot,
+    unity_to_gltf_uvs,
+)
 
 
 class ChibiPipeline:
@@ -86,6 +102,301 @@ class ChibiPipeline:
                     pass
 
         return meshes, textures
+
+    def extract_rigged_bundle(
+        self, record: AssetRecord
+    ) -> Tuple[SkeletonData, List[SkinnedMeshData], List[Tuple[str, Image.Image]]]:
+        """
+        Decrypts an asset bundle and extracts its full Transform skeleton,
+        skinned/static Unity meshes (with m_BindPose & bone weights), and textures.
+        """
+        bundle_file = record.get_bundle_file(self.data_root)
+        if not bundle_file.exists():
+            raise FileNotFoundError(f"Asset bundle file missing on disk: {bundle_file}")
+
+        decrypted_bytes = AssetDecryptor.decrypt_file(bundle_file, record.key)
+        env = UnityPy.load(io.BytesIO(decrypted_bytes))
+        return extract_skeleton_and_meshes_from_env(env)
+
+    def extract_animation_clip(
+        self,
+        record: AssetRecord,
+        hash_to_path: Dict[int, str],
+        fps: int = 24,
+    ) -> Optional[AnimationClipData]:
+        """Decrypts an animation bundle and decodes its Unity AnimationClip."""
+        bundle_file = record.get_bundle_file(self.data_root)
+        if not bundle_file.exists():
+            raise FileNotFoundError(f"Animation bundle file missing on disk: {bundle_file}")
+
+        decrypted_bytes = AssetDecryptor.decrypt_file(bundle_file, record.key)
+        env = UnityPy.load(io.BytesIO(decrypted_bytes))
+        return extract_animation_clip_from_env(env, hash_to_path=hash_to_path, fps=fps)
+
+    def list_animations(self, filter_text: Optional[str] = None) -> List[AssetRecord]:
+        """Lists available in-game chibi AnimationClip asset bundles from the meta DB."""
+        pattern = "%3d/motion/mini/%"
+        if filter_text:
+            clean = filter_text.strip()
+            if any(c in clean for c in "%*?;'\""):
+                raise ValueError(f"Invalid animation filter: '{filter_text}'")
+            pattern = f"%3d/motion/mini/%{clean}%"
+        with self.meta_db as db:
+            return db.find_assets(pattern)
+
+    def compile_rigged_glb(
+        self,
+        skeleton: SkeletonData,
+        body_meshes: List[SkinnedMeshData],
+        body_textures: List[Tuple[str, Image.Image]],
+        output_path: Path,
+        model_name: str,
+        hair_meshes: Optional[List[Tuple[str, str]]] = None,
+        hair_textures: Optional[List[Tuple[str, Image.Image]]] = None,
+        face_meshes: Optional[List[Tuple[str, str]]] = None,
+        face_tex_map: Optional[Dict[str, Image.Image]] = None,
+        tail_meshes: Optional[List[Tuple[str, str]]] = None,
+        tail_textures: Optional[List[Tuple[str, Image.Image]]] = None,
+        clips: Optional[List[AnimationClipData]] = None,
+    ) -> Path:
+        """
+        Compiles a rigged, optionally animated glTF 2.0 (.glb) with:
+        - Full Transform joint hierarchy converted from Unity LH to glTF RH
+        - Skinned body mesh with JOINTS_0, WEIGHTS_0, and inverseBindMatrices
+        - Hair/Face/Tail submeshes rigidly parented to Head/Neck and Tail_Ctrl bones
+        - Embedded Unity AnimationClips as glTF 2.0 animation tracks
+        """
+        builder = GLTFBuilder(model_name)
+
+        # 1. Build bone node hierarchy in topological parent-first order
+        bone_node_map: Dict[str, int] = {}
+        for path, bone in skeleton.bones.items():
+            parent_idx = bone_node_map.get(bone.parent) if bone.parent else None
+            node_idx = builder.add_node(
+                name=bone.name,
+                translation=unity_to_gltf_pos(bone.local_pos),
+                rotation=unity_to_gltf_rot(bone.local_rot),
+                scale=bone.local_scale,
+                parent_node=parent_idx,
+            )
+            bone_node_map[path] = node_idx
+
+        root_bone_idx = (
+            bone_node_map[skeleton.root_paths[0]]
+            if skeleton.root_paths and skeleton.root_paths[0] in bone_node_map
+            else None
+        )
+
+        # 2. Add Body mesh(es) with glTF skinning
+        body_mat_idx = None
+        if body_textures:
+            b_diff = next(
+                (img for name, img in body_textures if "diff" in name.lower()),
+                body_textures[0][1],
+            )
+            body_mat_idx = builder.add_texture_png(
+                MeshProcessor.pil_image_to_png_bytes(b_diff), name="Body_Mat"
+            )
+
+        for sm in body_meshes:
+            if len(sm.positions) == 0 or len(sm.indices) == 0:
+                continue
+            skin_idx = None
+            joints_attr = None
+            weights_attr = None
+            if sm.is_skinned and all(p in bone_node_map for p in sm.bone_paths):
+                joint_nodes = [bone_node_map[p] for p in sm.bone_paths]
+                gltf_ibms = [unity_to_gltf_mat4(bp) for bp in sm.bindposes]
+                skin_idx = builder.add_skin(
+                    joint_nodes=joint_nodes,
+                    inverse_bind_matrices=gltf_ibms,
+                    skeleton_root=root_bone_idx,
+                    name=f"{sm.name}_Skin",
+                )
+                joints_attr = sm.bone_indices.tolist()
+                weights_attr = sm.weights.tolist()
+
+            builder.add_mesh(
+                positions=unity_to_gltf_positions(sm.positions),
+                indices=unity_to_gltf_indices(sm.indices),
+                normals=unity_to_gltf_normals(sm.normals),
+                uvs=unity_to_gltf_uvs(sm.uvs),
+                joints=joints_attr,
+                weights=weights_attr,
+                material_index=body_mat_idx,
+                name=f"Body_{sm.name}",
+                skin_index=skin_idx,
+            )
+
+        # 3. Resolve head/neck and tail attachment bones
+        head_bone_path = next((p for p in skeleton.bones if p.endswith("/Head") or p == "Head"), None)
+        neck_bone_path = next((p for p in skeleton.bones if p.endswith("/Neck") or p == "Neck"), None)
+        tail_bone_path = next((p for p in skeleton.bones if p.endswith("/Tail_Ctrl") or p == "Tail_Ctrl"), None)
+        hip_bone_path = next((p for p in skeleton.bones if p.endswith("/Hip") or p == "Hip"), None)
+
+        head_parent_node = None
+        head_local_translation = None
+        head_static_offset = None
+        if head_bone_path and neck_bone_path:
+            # Parent to Head so head rotations move Hair & Face, offset back to Neck rest position
+            head_parent_node = bone_node_map[head_bone_path]
+            w_head = skeleton.bones[head_bone_path].rest_world
+            w_neck = skeleton.bones[neck_bone_path].rest_world
+            try:
+                delta_unity = (np.linalg.inv(w_head) @ w_neck)[:3, 3]
+            except np.linalg.LinAlgError:
+                delta_unity = w_neck[:3, 3] - w_head[:3, 3]
+            head_local_translation = unity_to_gltf_pos(delta_unity)
+        elif neck_bone_path:
+            head_parent_node = bone_node_map[neck_bone_path]
+            head_local_translation = (0.0, 0.0, 0.0)
+        else:
+            head_static_offset = self.ATTACHMENT_OFFSETS["hair"]
+
+        tail_parent_node = None
+        tail_local_translation = None
+        tail_static_offset = None
+        if tail_bone_path:
+            tail_parent_node = bone_node_map[tail_bone_path]
+            tail_local_translation = (0.0, 0.0, 0.0)
+        elif hip_bone_path:
+            tail_parent_node = bone_node_map[hip_bone_path]
+            w_hip = skeleton.bones[hip_bone_path].rest_world[:3, 3]
+            t_off = self.ATTACHMENT_OFFSETS["tail"]
+            tail_local_translation = unity_to_gltf_pos(
+                (t_off[0] - w_hip[0], t_off[1] - w_hip[1], t_off[2] - w_hip[2])
+            )
+        else:
+            tail_static_offset = self.ATTACHMENT_OFFSETS["tail"]
+
+        # 4. Attach Tail
+        if tail_meshes:
+            tail_mat_idx = None
+            if tail_textures:
+                t_diff = next(
+                    (img for name, img in tail_textures if "diff" in name.lower()),
+                    tail_textures[0][1],
+                )
+                tail_mat_idx = builder.add_texture_png(
+                    MeshProcessor.pil_image_to_png_bytes(t_diff), name="Tail_Mat"
+                )
+            for t_name, t_obj in tail_meshes:
+                t_data = MeshProcessor.parse_obj_string(t_obj, name=f"Tail_{t_name}")
+                if t_data.vertex_count > 0 and len(t_data.indices) > 0:
+                    builder.add_mesh(
+                        positions=t_data.positions,
+                        indices=t_data.indices,
+                        normals=t_data.normals,
+                        uvs=t_data.uvs,
+                        material_index=tail_mat_idx,
+                        name=f"Tail_{t_name}",
+                        offset=tail_static_offset,
+                        parent_node=tail_parent_node,
+                        node_translation=tail_local_translation,
+                    )
+
+        # 5. Attach Hair
+        if hair_meshes:
+            hair_mat_idx = None
+            if hair_textures:
+                h_diff = next(
+                    (img for name, img in hair_textures if "diff" in name.lower()),
+                    hair_textures[0][1],
+                )
+                hair_mat_idx = builder.add_texture_png(
+                    MeshProcessor.pil_image_to_png_bytes(h_diff), name="Hair_Mat"
+                )
+            for h_name, h_obj in hair_meshes:
+                h_data = MeshProcessor.parse_obj_string(h_obj, name=f"Hair_{h_name}")
+                if h_data.vertex_count > 0 and len(h_data.indices) > 0:
+                    builder.add_mesh(
+                        positions=h_data.positions,
+                        indices=h_data.indices,
+                        normals=h_data.normals,
+                        uvs=h_data.uvs,
+                        material_index=hair_mat_idx,
+                        name=f"Hair_{h_name}",
+                        offset=head_static_offset,
+                        parent_node=head_parent_node,
+                        node_translation=head_local_translation,
+                    )
+
+        # 6. Attach Face with multi-material expression mapping
+        if face_meshes:
+            face_mat_cache: Dict[str, Optional[int]] = {}
+            face_tex_lookup = face_tex_map or {}
+            for f_name, f_obj in face_meshes:
+                f_data = MeshProcessor.parse_obj_string(f_obj, name=f"Face_{f_name}")
+                if f_data.vertex_count == 0 or len(f_data.indices) == 0:
+                    continue
+                lower_f = f_name.lower()
+                feat_k = "face"
+                alpha_m = "OPAQUE"
+                if "eye" in lower_f:
+                    feat_k = "eye"
+                    alpha_m = "BLEND"
+                elif "mayu" in lower_f:
+                    feat_k = "mayu"
+                    alpha_m = "BLEND"
+                elif "mouth" in lower_f:
+                    feat_k = "mouth"
+                    alpha_m = "BLEND"
+                elif "cheek" in lower_f:
+                    feat_k = "cheek"
+                    alpha_m = "BLEND"
+
+                if feat_k not in face_mat_cache:
+                    tex_im = face_tex_lookup.get(feat_k)
+                    if tex_im:
+                        face_mat_cache[feat_k] = builder.add_texture_png(
+                            MeshProcessor.pil_image_to_png_bytes(tex_im),
+                            name=f"Face_{feat_k.capitalize()}",
+                            alpha_mode=alpha_m,
+                        )
+                    else:
+                        face_mat_cache[feat_k] = None
+
+                builder.add_mesh(
+                    positions=f_data.positions,
+                    indices=f_data.indices,
+                    normals=f_data.normals,
+                    uvs=f_data.uvs,
+                    material_index=face_mat_cache.get(feat_k),
+                    name=f"Face_{f_name}",
+                    offset=head_static_offset,
+                    parent_node=head_parent_node,
+                    node_translation=head_local_translation,
+                )
+
+        # 7. Embed AnimationClips
+        for clip in clips or []:
+            anim_channels: List[Dict[str, object]] = []
+            for bone_path, track in clip.tracks.items():
+                if bone_path not in bone_node_map:
+                    continue
+                node_idx = bone_node_map[bone_path]
+                if "pos" in track:
+                    anim_channels.append({
+                        "node": node_idx,
+                        "path": "translation",
+                        "values": [unity_to_gltf_pos(p) for p in track["pos"]],
+                    })
+                if "rot" in track:
+                    anim_channels.append({
+                        "node": node_idx,
+                        "path": "rotation",
+                        "values": [unity_to_gltf_rot(q) for q in track["rot"]],
+                    })
+                if "scale" in track:
+                    anim_channels.append({
+                        "node": node_idx,
+                        "path": "scale",
+                        "values": [tuple(float(v) for v in s) for s in track["scale"]],
+                    })
+            if anim_channels and clip.times:
+                builder.add_animation(name=clip.name, times=clip.times, channels=anim_channels)
+
+        return builder.export_glb(output_path)
 
     def compile_modular_glb(
         self,
@@ -193,6 +504,9 @@ class ChibiPipeline:
         include_body: bool = True,
         include_face: bool = True,
         include_tail: bool = True,
+        rigged: bool = False,
+        animations: Optional[List[str]] = None,
+        animation_fps: int = 24,
         progress_callback: Optional[Callable[[str, float], None]] = None,
     ) -> Dict[str, Path]:
         """
@@ -202,6 +516,7 @@ class ChibiPipeline:
         - face.glb (with rendered eyes, eyebrows, cheeks, and mouth)
         - tail.glb
         - assembled.glb (combined full avatar aligned to body skeleton)
+        - assembled_rigged.glb (optional: full skeletal rig + in-game AnimationClips)
         """
         chara_str = str(chara_id).strip()
         # Strict allowlist: IDs flow into output paths and SQL LIKE
@@ -276,9 +591,10 @@ class ChibiPipeline:
             if not hair_records and not db.find_assets(f"%mini/body/mbdy{tag_id}%pfb%"):
                 raise ValueError(f"Character ID '{chara_id}' not found in metadata database.")
 
+            need_rigged = bool(rigged or animations)
             hair_meshes: List[Tuple[str, str]] = []
             hair_textures: List[Tuple[str, Image.Image]] = []
-            if hair_records and (include_hair or build_assembled):
+            if hair_records and (include_hair or build_assembled or need_rigged):
                 if progress_callback:
                     progress_callback(f"Decrypting and extracting Hair bundle for mchr{tag_id}...", 0.2)
                 hair_meshes, _ = self.extract_bundle_assets(hair_records[0])
@@ -304,7 +620,7 @@ class ChibiPipeline:
 
             body_meshes: List[Tuple[str, str]] = []
             body_textures: List[Tuple[str, Image.Image]] = []
-            if body_records and (include_body or build_assembled):
+            if body_records and (include_body or build_assembled or need_rigged):
                 if progress_callback:
                     progress_callback(f"Decrypting and extracting Body bundle (mbdy{actual_body_id})...", 0.4)
                 body_meshes, _ = self.extract_bundle_assets(body_records[0])
@@ -328,7 +644,7 @@ class ChibiPipeline:
             face_meshes: List[Tuple[str, str]] = []
             face_tex_map: Dict[str, Image.Image] = {}
 
-            if face_records and (include_face or build_assembled):
+            if face_records and (include_face or build_assembled or need_rigged):
                 if progress_callback:
                     progress_callback("Extracting Face mesh & facial expression textures...", 0.6)
                 face_meshes, _ = self.extract_bundle_assets(face_records[0])
@@ -371,7 +687,7 @@ class ChibiPipeline:
 
             tail_meshes: List[Tuple[str, str]] = []
             tail_textures: List[Tuple[str, Image.Image]] = []
-            if tail_records and (include_tail or build_assembled):
+            if tail_records and (include_tail or build_assembled or need_rigged):
                 if progress_callback:
                     progress_callback(f"Decrypting and extracting Tail bundle (mtail{actual_tail_id})...", 0.8)
                 tail_meshes, _ = self.extract_bundle_assets(tail_records[0])
@@ -495,6 +811,48 @@ class ChibiPipeline:
                 assembled_path = out_dir / "assembled.glb"
                 assembled_builder.export_glb(assembled_path)
                 results["assembled"] = assembled_path
+
+            # 6. RIGGED & ANIMATED GLB (Optional v1.2.0 skeletal rig + AnimationClips)
+            if need_rigged and body_records:
+                if progress_callback:
+                    progress_callback("Extracting skeletal rig, m_BindPose & bone weights...", 0.92)
+                skeleton, skinned_body_meshes, _ = self.extract_rigged_bundle(body_records[0])
+                hash_to_path = build_bone_hash_map(list(skeleton.bones.keys()))
+
+                decoded_clips: List[AnimationClipData] = []
+                for anim_query in animations or []:
+                    q = str(anim_query).strip()
+                    if not q or any(c in q for c in "%*?;'\""):
+                        raise ValueError(f"Invalid animation query: '{anim_query}'")
+                    anim_recs = db.find_assets(f"%{q}%")
+                    anim_recs = [r for r in anim_recs if "3d/motion/" in r.name.lower()] or anim_recs
+                    if not anim_recs:
+                        raise ValueError(f"AnimationClip '{anim_query}' not found in metadata database.")
+                    # Prefer exact name match, else shortest matching path
+                    exact = [r for r in anim_recs if r.name == q or r.name.endswith(f"/{q}")]
+                    chosen_rec = exact[0] if exact else sorted(anim_recs, key=lambda r: len(r.name))[0]
+                    if progress_callback:
+                        progress_callback(f"Decoding AnimationClip {chosen_rec.name.split('/')[-1]}...", 0.96)
+                    clip = self.extract_animation_clip(chosen_rec, hash_to_path=hash_to_path, fps=animation_fps)
+                    if clip is not None:
+                        decoded_clips.append(clip)
+
+                rigged_path = out_dir / "assembled_rigged.glb"
+                self.compile_rigged_glb(
+                    skeleton=skeleton,
+                    body_meshes=skinned_body_meshes,
+                    body_textures=body_textures,
+                    output_path=rigged_path,
+                    model_name=f"Chibi_{tag_id}_Rigged",
+                    hair_meshes=hair_meshes if include_hair else None,
+                    hair_textures=hair_textures if include_hair else None,
+                    face_meshes=face_meshes if include_face else None,
+                    face_tex_map=face_tex_map if include_face else None,
+                    tail_meshes=tail_meshes if include_tail else None,
+                    tail_textures=tail_textures if include_tail else None,
+                    clips=decoded_clips,
+                )
+                results["rigged"] = rigged_path
 
         if progress_callback:
             progress_callback(f"Finished extracting {len(results)} GLB files for {tag_id}.", 1.0)

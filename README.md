@@ -1,7 +1,7 @@
 # uma-chibi-re
 
 [![CI](https://github.com/lunizura/uma-chibi-re/actions/workflows/ci.yml/badge.svg)](https://github.com/lunizura/uma-chibi-re/actions)
-[![Release: v1.1.0](https://img.shields.io/badge/Release-v1.1.0-blue.svg)](https://github.com/lunizura/uma-chibi-re/releases)
+[![Release: v1.2.0](https://img.shields.io/badge/Release-v1.2.0-blue.svg)](https://github.com/lunizura/uma-chibi-re/releases)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/)
 [![GUI: CustomTkinter Studio](https://img.shields.io/badge/GUI-CustomTkinter%20Dark-blueviolet.svg)]()
 [![Platform: Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-0078d4.svg)]()
@@ -171,6 +171,10 @@ python -m cli.main extract 1001_00 -o exports
 
 # Extract Gold Ship (1007_00) with custom outfit
 python -m cli.main extract 1007_00 -o exports --body 0002_00
+
+# Extract skeletal-rigged GLB (m_BindPose + bone weights) with in-game dance animations (v1.2.0)
+python -m cli.main list-animations --filter dance
+python -m cli.main extract 1005_00 -o exports --rigged --anim dance01_loop --fps 24
 ```
 
 #### Generated Outputs (`exports/chibi_1001_00/`)
@@ -179,8 +183,9 @@ python -m cli.main extract 1007_00 -o exports --body 0002_00
 | `hair.glb` | ~108 KB | Character hair mesh, ears, ribbons, and diffuse texture |
 | `body.glb` | ~311 KB | Outfit mesh, arms, shoes, and uniform texture |
 | `face.glb` | ~68 KB | Face geometry (eyes, brows, cheeks, mouth expressions) |
-| `tail.glb` | ~10 KB | Tail rig and hair gradient texture |
+| `tail.glb` | ~10 KB | Tail mesh and hair gradient texture |
 | `assembled.glb` | ~497 KB | Complete multi-node scene with all components aligned |
+| `assembled_rigged.glb` | ~520 KB+ | *(Optional `--rigged` / `--anim`)* Full Transform bone hierarchy, `m_BindPose` inverse bind matrices, `JOINTS_0`/`WEIGHTS_0` skinning, bone-parented head/hair/face/tail, and decoded Unity `AnimationClip` tracks |
 
 ### 3. Run Automated Tests
 Executes the test suite validating crypto reversibility, database queries, GUI state machine, and binary glTF compliance:
@@ -191,7 +196,7 @@ python -m cli.main test
 python -m unittest discover tests -v
 ```
 
-> **CI vs. Local Scope:** Locally with the game installed, all **50 tests** execute. In headless GitHub Actions CI (where proprietary game files are intentionally absent), **37 unit tests** execute while 2 integration test classes (`TestMetaReader` and `TestPipeline`) skip gracefully via `unittest.SkipTest`.
+> **CI vs. Local Scope:** Locally with the game installed, all **63 tests** execute (including real-game rigged + animated `.glb` export). In headless GitHub Actions CI (where proprietary game files are intentionally absent), **49 unit tests** execute while local-game integration test classes (`TestMetaReader`, `TestPipeline`, and `TestRiggedRealGameIntegration`) skip gracefully via `unittest.SkipTest`.
 
 ---
 

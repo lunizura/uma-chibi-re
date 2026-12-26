@@ -41,9 +41,9 @@ console = Console(legacy_windows=False)
 def print_banner():
     """Prints tool header and reverse engineering credentials banner."""
     banner = Text()
-    banner.append("[*] UMA-CHIBI-PIPELINE v1.1.0 [*]\n", style="bold magenta")
-    banner.append("Offline Modular 3D Asset Reverse Engineering & glTF 2.0 Pipeline\n", style="cyan")
-    banner.append("AES-256-CBC Decryption | 88-Byte Rolling Keystream | UnityFS Serialization", style="dim white")
+    banner.append("[*] UMA-CHIBI-PIPELINE v1.2.0 [*]\n", style="bold magenta")
+    banner.append("Offline Modular 3D Asset Reverse Engineering, Skeletal Rigging & glTF 2.0 Pipeline\n", style="cyan")
+    banner.append("AES-256-CBC Decryption | 88-Byte Rolling Keystream | UnityFS + AnimationClip", style="dim white")
     console.print(Panel(banner, border_style="bright_blue", expand=False))
 
 
@@ -78,6 +78,34 @@ def cmd_list(args):
     console.print("[dim]Use `python -m cli.main extract <id>` to extract modular glTF models.[/dim]\n")
 
 
+def cmd_list_animations(args):
+    """Lists available in-game chibi AnimationClip asset bundles."""
+    print_banner()
+    console.print("[yellow]Querying in-game chibi AnimationClip catalog...[/yellow]")
+    try:
+        pipeline = ChibiPipeline(meta_path=args.meta, data_root=args.data)
+        recs = pipeline.list_animations(filter_text=args.filter)
+    except Exception as e:
+        console.print(f"[bold red]Failed to query animations:[/bold red] {e}")
+        sys.exit(1)
+
+    table = Table(title=f"In-Game Chibi Animations ({len(recs)} found)")
+    table.add_column("Clip Name", style="bold cyan")
+    table.add_column("Asset Path", style="white")
+    table.add_column("Size", style="green", justify="right")
+
+    limit = args.limit if args.limit and args.limit > 0 else len(recs)
+    for r in recs[:limit]:
+        clip_name = r.name.rsplit("/", 1)[-1]
+        table.add_row(clip_name, r.name, f"{r.size:,} B")
+
+    console.print(table)
+    if len(recs) > limit:
+        console.print(f"[dim]Showing {limit} of {len(recs)} clips. Use --filter or --limit to narrow results.[/dim]\n")
+    else:
+        console.print(f"\n[green][OK] Listed [bold]{len(recs)}[/bold] animation clips.[/green]\n")
+
+
 def cmd_extract(args):
     """Extracts modular GLB models for a specified character ID."""
     print_banner()
@@ -90,6 +118,7 @@ def cmd_extract(args):
 
     pipeline = ChibiPipeline(meta_path=args.meta, data_root=args.data)
     build_assembled = not args.modular_only
+    rigged = bool(args.rigged or args.anim)
 
     with Progress(
         SpinnerColumn(),
@@ -104,6 +133,9 @@ def cmd_extract(args):
                 body_id=args.body,
                 tail_id=args.tail,
                 build_assembled=build_assembled,
+                rigged=rigged,
+                animations=args.anim or None,
+                animation_fps=args.fps,
             )
             progress.update(task, completed=100, description="[green]Extraction finished!")
         except Exception as e:
@@ -156,7 +188,7 @@ def main():
         description="Umamusume Pretty Derby Chibi 3D Asset Reverse Engineering & Modular glTF Exporter",
         parents=[common_parser],
     )
-    parser.add_argument("--version", action="version", version="%(prog)s 1.1.0")
+    parser.add_argument("--version", action="version", version="%(prog)s 1.2.0")
 
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -166,6 +198,15 @@ def main():
         parents=[common_parser],
         help="Scan and list all detected chibi models in local game files",
     )
+
+    # Subcommand: list-animations
+    p_anims = subparsers.add_parser(
+        "list-animations",
+        parents=[common_parser],
+        help="List available in-game chibi AnimationClip asset bundles",
+    )
+    p_anims.add_argument("--filter", help="Substring filter (e.g. dance, idle, run)", default=None)
+    p_anims.add_argument("--limit", type=int, default=40, help="Maximum rows to display (0 = all)")
 
     # Subcommand: extract
     p_extract = subparsers.add_parser(
@@ -178,6 +219,23 @@ def main():
     p_extract.add_argument("--body", help="Body costume ID (default: auto)", default="auto")
     p_extract.add_argument("--tail", help="Tail ID", default="0001_00")
     p_extract.add_argument("--modular-only", action="store_true", help="Skip combined assembled.glb generation")
+    p_extract.add_argument(
+        "--rigged",
+        action="store_true",
+        help="Also export skeletal-rigged assembled_rigged.glb (m_BindPose + bone weights)",
+    )
+    p_extract.add_argument(
+        "--anim",
+        action="append",
+        default=[],
+        help="Embed in-game Unity AnimationClip (repeatable; implies --rigged)",
+    )
+    p_extract.add_argument(
+        "--fps",
+        type=int,
+        default=24,
+        help="Sampling FPS for embedded AnimationClips (default: 24)",
+    )
 
     # Subcommand: test
     subparsers.add_parser(
@@ -197,6 +255,8 @@ def main():
 
     if args.command == "list":
         cmd_list(args)
+    elif args.command == "list-animations":
+        cmd_list_animations(args)
     elif args.command == "extract":
         cmd_extract(args)
     elif args.command == "test":

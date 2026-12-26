@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "uma-chibi-re"
-version = "1.1.0"
+version = "1.2.0"
 description = "Offline Reverse Engineering & Modular glTF 2.0 3D Asset Pipeline for Umamusume: Pretty Derby Chibi Models"
 readme = "README.md"
 requires-python = ">=3.9"
